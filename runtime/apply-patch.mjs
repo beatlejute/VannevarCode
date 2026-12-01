@@ -51,9 +51,11 @@ const PATCHES = [
         // parenthesized await entirely (`let Q=launch({options:O}).finally(...)`), so the whole
         // chain half is an alternation and the statement is anchored on the query binding itself:
         // `let Q=<chain>.query(P);return this.trackClaudeProcess(Q),Q`.
-        // 2.1.330 inserts `if(...)` statements between `let Q=...query(P);` and
-        // `return this.trackClaudeProcess(Q),Q`, so the gap is bridged lazily and bounded.
-        find: /let ([\w$]+)=(?:\(await ([\w$]+)\(\{options:([\w$]+)\}\)[^;]{0,240}?\)|([\w$]+))\.query\(([\w$]+)\);[\s\S]{0,400}?return this\.trackClaudeProcess\(\1\),\1/,
+        // 2.1.330 inserts `if(...)` statements between `let Q=...query(P);` and the track call, and
+        // 2.1.332 makes that call conditional (`if(!R)this.trackClaudeProcess(Q);return Q`), so the
+        // ending is an alternation over the comma and semicolon-return shapes and the gap is bridged
+        // lazily and bounded. `;return` is still the first one in the match on every shape seen.
+        find: /let ([\w$]+)=(?:\(await ([\w$]+)\(\{options:([\w$]+)\}\)[^;]{0,240}?\)|([\w$]+))\.query\(([\w$]+)\);[\s\S]{0,800}?this\.trackClaudeProcess\(\1\)(?:,\1|;return \1)/,
         replace: (found, query) => found.replace(';return', ';try{' + HOST_LOAD +
             `require(__p).bindNativeProducer(${query},typeof __ccxSpawnContext!=="undefined"?__ccxSpawnContext:null)}catch(__e){}return`),
         where: 'replace',
@@ -144,9 +146,11 @@ const PATCHES = [
         // The launch itself carries two shapes: the SDK call may sit in parenthesized `let X=(await
         // FN({options:O}))` or bare `let X=await FN({options:O})`, and the abort-controller
         // assignment may be followed by more comma-separated assignments before the `;let` lands.
+        // 2.1.332 adds properties after `options` in the launch literal (`{options:O,initializeTimeoutMs:T}`),
+        // so the object is only matched up to the first `,` or `}` after the options back-reference.
         id: 'PATCH-HOST-ENV-FOR',
         file: 'extension.js',
-        find: /([\w$]+)\.pathToClaudeCodeExecutable=([\w$]+),\1\.executableArgs=([\w$]+),\1\.env=(\{[^{}]*\}|[\w$]+(?:\([^()]*\))?)(,[\w$]+\)|;)|([\w$]+)\.abortController=([\w$]+)(?:,[\w$]+=[^,;]+)*;let ([\w$]+)=\(?(?:await ([\w$]+)\(\{options:\6\}\))/,
+        find: /([\w$]+)\.pathToClaudeCodeExecutable=([\w$]+),\1\.executableArgs=([\w$]+),\1\.env=(\{[^{}]*\}|[\w$]+(?:\([^()]*\))?)(,[\w$]+\)|;)|([\w$]+)\.abortController=([\w$]+)(?:,[\w$]+=[^,;]+)*;let ([\w$]+)=\(?(?:await ([\w$]+)\(\{options:\6[,}])/,
         replace: (found, opts, bin, args, env, tail, launchOpts) => {
             const target = launchOpts || opts;
             const base = launchOpts ? `${target}.env` : env;
@@ -199,9 +203,10 @@ const PATCHES = [
         // effort indicator and layout keep their original values and handlers.
         id: 'PATCH-WEBVIEW-MODEL-PILL',
         file: 'webview/index.js',
-        // 2.1.312 inserts `ultracode:<local>` between effort and isOpen; the properties in between
-        // are not read here, so they are skipped rather than enumerated.
-        find: /let ([\w$]+)=\{label:([\w$]+),effort:([\w$]+),(?:[^{}]*?,)?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
+        // 2.1.312 inserts `ultracode:<local>` between effort and isOpen; 2.1.332 adds a `...{}`
+        // spread there too, and a `[^{}]` skip can pass neither, so the properties in between are
+        // bridged by a bounded lazy gap rather than enumerated.
+        find: /let ([\w$]+)=\{label:([\w$]+),effort:([\w$]+),[\s\S]{0,160}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
         replace: (found, _props, label, _effort, _menu, session) =>
             found.replace(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`),
         where: 'replace',
@@ -441,7 +446,9 @@ const PATCHES = [
         // `y51(messages,index)`. The stable `messages.indexOf(message)` relationship spans both.
         id: 'PATCH-FORK-BEFORE-COMPACTION',
         file: 'webview/index.js',
-        find: /let ([\w$]+)=([\w$]+)\.sessionId\.value;if\(!\1\)return null;let ([\w$]+)=\2\.messages\.value,[\s\S]{0,160}?\.indexOf\(([\w$]+)\)/,
+        // 2.1.332 reads the message list with `.messages.peek()` inside the rewind guard, so the
+        // list read is an alternation; the injected check still goes through `.messages.value`.
+        find: /let ([\w$]+)=([\w$]+)\.sessionId\.value;if\(!\1\)return null;let ([\w$]+)=\2\.messages\.(?:value|peek\(\)),[\s\S]{0,160}?\.indexOf\(([\w$]+)\)/,
         replace: (found, id, session, _list, message) =>
             found.replace(
                 `if(!${id})return null;`,
@@ -510,8 +517,11 @@ const PATCHES = [
         // interrupted by a prompt it has already answered.
         id: 'PATCH-NO-AUTH-SHOW-LOGIN',
         file: 'webview/index.js',
-        find: /showLogin\(\)\{this\.forceLogin\.value=!0\}/,
-        replace: 'showLogin(){globalThis.__ccxNoAuth||(this.forceLogin.value=!0)}',
+        // 2.1.332 gives the method a parameter and a leading statement (the refusal bookkeeping),
+        // both carried through; only the forceLogin assignment is guarded, as before.
+        find: /showLogin\(([\w$]*)\)\{(this\.loginAskedAfterRefusal\.value=[\w$?!.]{1,60},)?this\.forceLogin\.value=!0\}/,
+        replace: (_found, param, refused) =>
+            `showLogin(${param}){${refused || ''}globalThis.__ccxNoAuth||(this.forceLogin.value=!0)}`,
         where: 'replace',
     },
     // --- The agent map's row: when the subagent was called ---------------------------------------
@@ -545,24 +555,27 @@ const PATCHES = [
         // Anchor the row's status and meta child together, not an arbitrary text-producing helper.
         // 2.1.330 dropped the `data-agent-status` attribute, so the title span's `rowTitle`
         // class carries the marker instead; the row's own `rowMeta` child still bounds the match.
+        // 2.1.332 appends a trailing `null` to the row's children after the meta span, so that
+        // tail is captured whole and re-emitted (the session row below does the same).
         id: 'PATCH-MAP-PROGRESS',
         file: 'webview/index.js',
-        find: /function ([\w$]+)\(\{agent:([\w$]+),waiting:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,900}?\.rowTitle[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:([\w$]+)\(([\w$]+),\{agent:\2\}\)\}\)\]\}\)\}/,
-        replace: (_found, fn, agent, waiting, click, body, h, styles, metaH, meta) =>
+        find: /function ([\w$]+)\(\{agent:([\w$]+),waiting:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,900}?\.rowTitle[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:([\w$]+)\(([\w$]+),\{agent:\2\}\)\}\)([\s\S]{0,40}?)\]\}\)\}/,
+        replace: (_found, fn, agent, waiting, click, body, h, styles, metaH, meta, tail) =>
             `function ${fn}({agent:${agent},waiting:${waiting},onClick:${click}}){${body},` +
             `${h}("span",{className:${styles}.rowMeta,children:${metaH}(${meta},{agent:${agent}})}),` +
-            `globalThis.__ccx?.mapProgress(${agent},void 0,${h})]})}`,
+            `globalThis.__ccx?.mapProgress(${agent},void 0,${h})${tail}]})}`,
         where: 'replace',
     },
     {
         // The root subscribes to the same map signal as the dialog's child list.
+        // 2.1.332 appends a trailing `null` to the row's children; the tail is captured and re-emitted.
         id: 'PATCH-WEBVIEW-CCX-AGENT-MAP',
         file: 'webview/index.js',
-        find: /function ([\w$]+)\(\{session:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,600}?\.rowMain[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:(\[[\s\S]{0,150}?\.join\(" · "\))\}\)\]\}\)\}/,
-        replace: (_found, fn, session, click, body, h, styles, meta) =>
+        find: /function ([\w$]+)\(\{session:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,600}?\.rowMain[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:(\[[\s\S]{0,150}?\.join\(" · "\))\}\)([\s\S]{0,40}?)\]\}\)\}/,
+        replace: (_found, fn, session, click, body, h, styles, meta, tail) =>
             `function ${fn}({session:${session},onClick:${click}}){${session}.agentMapAgents.value;${body},` +
             `${h}("span",{className:${styles}.rowMeta,children:${meta}}),` +
-            `globalThis.__ccx?.mapProgress(null,${session},${h})]})}`,
+            `globalThis.__ccx?.mapProgress(null,${session},${h})${tail}]})}`,
         where: 'replace',
     },
     // --- Plugin channels: the session's own `enableChannel` control request ----------------------

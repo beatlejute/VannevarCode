@@ -59,7 +59,7 @@
             "2.1.312"
           ],
           "justification": "Required for profile-based environment configuration",
-          "anchorPattern": "([\\w$]+)\\.pathToClaudeCodeExecutable=([\\w$]+),\\1\\.executableArgs=([\\w$]+),\\1\\.env=(\\{[^{}]*\\}|[\\w$]+(?:\\([^()]*\\))?)(,[\\w$]+\\)|;)|([\\w$]+)\\.abortController=([\\w$]+)(?:,[\\w$]+=[^,;]+)*;let ([\\w$]+)=\\(?(?:await ([\\w$]+)\\(\\{options:\\6\\}\\))"
+          "anchorPattern": "([\\w$]+)\\.pathToClaudeCodeExecutable=([\\w$]+),\\1\\.executableArgs=([\\w$]+),\\1\\.env=(\\{[^{}]*\\}|[\\w$]+(?:\\([^()]*\\))?)(,[\\w$]+\\)|;)|([\\w$]+)\\.abortController=([\\w$]+)(?:,[\\w$]+=[^,;]+)*;let ([\\w$]+)=\\(?(?:await ([\\w$]+)\\(\\{options:\\6[,}])"
         }
       ]
     },
@@ -121,7 +121,7 @@
             "2.1.312"
           ],
           "justification": "Required for binding native code production",
-          "anchorPattern": "let ([\\w$]+)=(?:\\(await ([\\w$]+)\\(\\{options:([\\w$]+)\\}\\)[^;]{0,240}?\\)|([\\w$]+))\\.query\\(([\\w$]+)\\);[\\s\\S]{0,400}?return this\\.trackClaudeProcess\\(\\1\\),\\1"
+          "anchorPattern": "let ([\\w$]+)=(?:\\(await ([\\w$]+)\\(\\{options:([\\w$]+)\\}\\)[^;]{0,240}?\\)|([\\w$]+))\\.query\\(([\\w$]+)\\);[\\s\\S]{0,800}?this\\.trackClaudeProcess\\(\\1\\)(?:,\\1|;return \\1)"
         }
       ]
     },
@@ -244,7 +244,7 @@
             "2.1.312"
           ],
           "justification": "Required for the composer to display the active provider model",
-          "anchorPattern": "let ([\\w$]+)=\\{label:([\\w$]+),effort:([\\w$]+),(?:[^{}]*?,)?isOpen:([\\w$]+)\\.isOpen,onToggle:\\(\\)=>\\{([\\w$]+)\\.logEvent\\(\"model_pill_clicked\""
+          "anchorPattern": "let ([\\w$]+)=\\{label:([\\w$]+),effort:([\\w$]+),[\\s\\S]{0,160}?isOpen:([\\w$]+)\\.isOpen,onToggle:\\(\\)=>\\{([\\w$]+)\\.logEvent\\(\"model_pill_clicked\""
         }
       ]
     },
@@ -492,7 +492,7 @@
             "2.1.312"
           ],
           "justification": "Required for agent map progress reporting",
-          "anchorPattern": "function ([\\w$]+)\\(\\{session:([\\w$]+),onClick:([\\w$]+)\\}\\)\\{([\\s\\S]{0,600}?\\.rowMain[\\s\\S]{0,500}?),([\\w$]+)\\(\"span\",\\{className:([\\w$]+)\\.rowMeta,children:(\\[[\\s\\S]{0,150}?\\.join\\(\" · \"\\))\\}\\)\\]\\}\\)\\}"
+          "anchorPattern": "function ([\\w$]+)\\(\\{session:([\\w$]+),onClick:([\\w$]+)\\}\\)\\{([\\s\\S]{0,600}?\\.rowMain[\\s\\S]{0,500}?),([\\w$]+)\\(\"span\",\\{className:([\\w$]+)\\.rowMeta,children:(\\[[\\s\\S]{0,150}?\\.join\\(\" · \"\\))\\}\\)([\\s\\S]{0,40}?)\\]\\}\\)\\}"
         }
       ]
     },
@@ -678,7 +678,7 @@
             "2.1.312"
           ],
           "justification": "Optional: prevents fork on pre-compaction messages",
-          "anchorPattern": "let ([\\w$]+)=([\\w$]+)\\.sessionId\\.value;if\\(!\\1\\)return null;let ([\\w$]+)=\\2\\.messages\\.value,[\\s\\S]{0,160}?\\.indexOf\\(([\\w$]+)\\)"
+          "anchorPattern": "let ([\\w$]+)=([\\w$]+)\\.sessionId\\.value;if\\(!\\1\\)return null;let ([\\w$]+)=\\2\\.messages\\.(?:value|peek\\(\\)),[\\s\\S]{0,160}?\\.indexOf\\(([\\w$]+)\\)"
         }
       ]
     },
@@ -802,7 +802,7 @@
             "2.1.312"
           ],
           "justification": "Required for the opt-out to survive a failed request",
-          "anchorPattern": "showLogin\\(\\)\\{this\\.forceLogin\\.value=!0\\}"
+          "anchorPattern": "showLogin\\(([\\w$]*)\\)\\{(this\\.loginAskedAfterRefusal\\.value=[\\w$?!.]{1,60},)?this\\.forceLogin\\.value=!0\\}"
         }
       ]
     },
@@ -864,7 +864,7 @@
             "2.1.312"
           ],
           "justification": "Optional: reports progress to host",
-          "anchorPattern": "function ([\\w$]+)\\(\\{agent:([\\w$]+),waiting:([\\w$]+),onClick:([\\w$]+)\\}\\)\\{([\\s\\S]{0,900}?\\.rowTitle[\\s\\S]{0,500}?),([\\w$]+)\\(\"span\",\\{className:([\\w$]+)\\.rowMeta,children:([\\w$]+)\\(([\\w$]+),\\{agent:\\2\\}\\)\\}\\)\\]\\}\\)\\}"
+          "anchorPattern": "function ([\\w$]+)\\(\\{agent:([\\w$]+),waiting:([\\w$]+),onClick:([\\w$]+)\\}\\)\\{([\\s\\S]{0,900}?\\.rowTitle[\\s\\S]{0,500}?),([\\w$]+)\\(\"span\",\\{className:([\\w$]+)\\.rowMeta,children:([\\w$]+)\\(([\\w$]+),\\{agent:\\2\\}\\)\\}\\)([\\s\\S]{0,40}?)\\]\\}\\)\\}"
         }
       ]
     }
