@@ -951,6 +951,57 @@ function stripForeignMessageIds(sessionId) {
     return stripped;
 }
 
+// --- MCP tool-use blocks before a non-Anthropic spawn -------------------------------
+//
+// `mcp_tool_use` is an Anthropic-only content block type. It appears in a session's transcript
+// when the tab ran on native Anthropic with MCP tools connected. If the same session is then
+// spawned on a non-Anthropic provider — and the request bypasses Vannevar's local proxy (a
+// profile pointing ANTHROPIC_BASE_URL directly at an upstream) — the block reaches the upstream
+// as-is and is rejected with
+//   400 messages[N].content[M].type: content type mcp_tool_use requires a native Anthropic
+//       Messages target
+// The proxy translators drop `mcp_tool_use` blocks when the request passes through them, but a
+// direct upstream never sees the translation. Strip the blocks from the transcript on the spawn
+// that leaves Anthropic, mirroring stripForeignMessageIds which runs on the way back in.
+function stripMcpToolUseBlocks(sessionId) {
+    const file = transcriptPathFor(sessionId);
+    if (!file) return 0;
+    let lines;
+    try {
+        lines = fs.readFileSync(file, 'utf8').split('\n');
+    } catch {
+        return 0;
+    }
+    let stripped = 0;
+    const out = lines.map((line) => {
+        if (!line.includes('mcp_tool_use')) return line;
+        let row;
+        try {
+            row = JSON.parse(line);
+        } catch {
+            return line; // a partially written trailing line while the CLI is mid-append
+        }
+        const message = row && row.message;
+        if (!message || !Array.isArray(message.content)) return line;
+        const before = message.content.length;
+        message.content = message.content.filter((b) => !(b && b.type === 'mcp_tool_use'));
+        if (message.content.length === before) return line;
+        stripped += before - message.content.length;
+        return JSON.stringify(row);
+    });
+    if (!stripped) return 0;
+    try {
+        fs.writeFileSync(file, out.join('\n'), 'utf8');
+    } catch (e) {
+        console.error('ccx: could not strip mcp_tool_use blocks', e);
+        return 0;
+    }
+    S.transcriptTextCache && S.transcriptTextCache.delete(sessionId);
+    dlog('mcp_tool_use blocks stripped', { session: sessionId, blocks: stripped });
+    console.log(`ccx: dropped ${stripped} mcp_tool_use block(s) from ${sessionId} before a non-Anthropic spawn`);
+    return stripped;
+}
+
 // --- Live view of a delegated agent ---------------------------------------------------------
 //
 // A run started through the Vannevar MCP server is a separate `claude -p` process: it says nothing
@@ -1557,7 +1608,10 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     const profile = S.pendingProfile || getBinding(resumeSessionId) || loadDefaultProfile();
     // Ahead of the early return, because a tab with no profile at all is the plainest way back to
     // Anthropic — and the one that would otherwise keep failing with nothing in the log to explain it.
-    if (resumeSessionId && targetsAnthropic(profile, baseEnv)) stripForeignMessageIds(resumeSessionId);
+    if (resumeSessionId) {
+        if (targetsAnthropic(profile, baseEnv)) stripForeignMessageIds(resumeSessionId);
+        else stripMcpToolUseBlocks(resumeSessionId);
+    }
     if (!profile) return optionalProgressEnvironment(baseEnv, opts, context);
     const env = { ...baseEnv };
     for (const k of managedKeys()) delete env[k];
