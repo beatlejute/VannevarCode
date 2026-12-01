@@ -150,7 +150,7 @@ const PATCHES = [
         // so the object is only matched up to the first `,` or `}` after the options back-reference.
         id: 'PATCH-HOST-ENV-FOR',
         file: 'extension.js',
-        find: /([\w$]+)\.pathToClaudeCodeExecutable=([\w$]+),\1\.executableArgs=([\w$]+),\1\.env=(\{[^{}]*\}|[\w$]+(?:\([^()]*\))?)(,[\w$]+\)|;)|([\w$]+)\.abortController=([\w$]+)(?:,[\w$]+=[^,;]+)*;let ([\w$]+)=\(?(?:await ([\w$]+)\(\{options:\6[,}])/,
+        find: /([\w$]+)\.pathToClaudeCodeExecutable=([\w$]+),\1\.executableArgs=([\w$]+),\1\.env=(\{[^{}]*\}|[\w$]+(?:\([^()]*\))?)(,[\w$]+\)|;)|([\w$]+)\.abortController=([\w$]+)(?:,[\w$]+(?:\.[\w$]+)*=[^,;]+)*;let ([\w$]+)=\(?(?:await ([\w$]+)\(\{options:\6[,}])/,
         replace: (found, opts, bin, args, env, tail, launchOpts) => {
             const target = launchOpts || opts;
             const base = launchOpts ? `${target}.env` : env;
@@ -188,7 +188,7 @@ const PATCHES = [
         file: 'webview/index.js',
         // 2.1.312 renames the config read to `drawnClaudeConfig` and hands the resolved model a
         // different third argument, so both halves are matched loosely instead of literally.
-        find: /let ([\w$]+)=([\w$]+)\.modelSelection\.value,([\w$]+)=[\w$]+\(\2\.(?:drawn)?[Cc]laudeConfig\.value\),([\w$]+)=[^;]*?,\2\.lastServedModel\.value,[^;]*?;([\w$]+)\.commandRegistry\.registerAction\(\{id:"model",label:"Switch model…",description:"Change the AI model",trailingComponent:\4\?([\w$]+)\("span"/,
+        find: /let ([\w$]+)=([\w$]+)\.modelSelection\.value,([\w$]+)=[\w$]+\(\2\.(?:drawn)?[Cc]laudeConfig\.value\),([\w$]+)=[^;]*?,\2\.lastServedModel\.value,[^;]*?;([\w$]+)\.commandRegistry\.registerAction\(\{id:"model",label:"Switch model…",description:"Change the AI model",trailingComponent:[^;]*?\?([\w$]+)\("span"/,
         replace: (found, _sel, session, _cfg, label, ctx, jsx) =>
             found.replace(
                 `${ctx}.commandRegistry.registerAction({id:"model"`,
@@ -206,7 +206,9 @@ const PATCHES = [
         // 2.1.312 inserts `ultracode:<local>` between effort and isOpen; 2.1.332 adds a `...{}`
         // spread there too, and a `[^{}]` skip can pass neither, so the properties in between are
         // bridged by a bounded lazy gap rather than enumerated.
-        find: /let ([\w$]+)=\{label:([\w$]+),effort:([\w$]+),[\s\S]{0,160}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
+        // 2.1.333 assigns the pill props without `let` (reassignment in a larger expression)
+        // and nests a spread object with braces, so the gap is bridged and `let` is optional.
+        find: /(?:let )?([\w$]+)=\{label:([\w$]+),effort:([\w$]+),[\s\S]{0,400}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
         replace: (found, _props, label, _effort, _menu, session) =>
             found.replace(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`),
         where: 'replace',
@@ -408,8 +410,8 @@ const PATCHES = [
         id: 'PATCH-HISTORY-STITCH-COMPACTIONS',
         file: 'extension.js',
         hits: 2,
-        find: /(async function [\w$]+\(([\w$]+)(?:,[\w$]+)*\)\{let ([\w$]+)=new Map;for\(let ([\w$]+) of \2\)\3\.set\(\4\.uuid,\4\);)(let [\w$]+=0;for\(let ([\w$]+) of \3\.values\(\)\)\{if\(\6\.type!=="system"\|\|\6\.subtype!=="compact_boundary"\)continue;)/,
-        replace: (_found, index, _lines, byUuid, _line, relink) =>
+        find: /(async function [\w$]+\(([\w$]+)(?:,[\w$]+)*\)\{let ([\w$]+)=new Map;for\(let ([\w$]+) of \2\)\3\.set\(\4\.uuid,\4\);)([\s\S]{0,600}?)(let [\w$]+=0;for\(let ([\w$]+) of \3\.values\(\)\)\{if\(\7\.type!=="system"\|\|\7\.subtype!=="compact_boundary"\)continue;)/,
+        replace: (_found, index, _lines, byUuid, _line, _gap, relink) =>
             `${index}(()=>{try{${HOST_LOAD}require(__p).stitchCompactions(${byUuid})}catch(__e){}})();${relink}`,
         where: 'replace',
     },
@@ -448,8 +450,8 @@ const PATCHES = [
         file: 'webview/index.js',
         // 2.1.332 reads the message list with `.messages.peek()` inside the rewind guard, so the
         // list read is an alternation; the injected check still goes through `.messages.value`.
-        find: /let ([\w$]+)=([\w$]+)\.sessionId\.value;if\(!\1\)return null;let ([\w$]+)=\2\.messages\.(?:value|peek\(\)),[\s\S]{0,160}?\.indexOf\(([\w$]+)\)/,
-        replace: (found, id, session, _list, message) =>
+        find: /let ([\w$]+)=([\w$]+)\.sessionId\.value;if\(!\1\)return null;let ([\w$]+)=(?:\2\.messages\.(?:value|peek\(\))|[\w$]+\(\2\.messages\.(?:value|peek\(\)),\1\))[\s\S]{0,160}?\.indexOf\(([\w$]+)\)/,
+        replace: (found, id, session, _list, _accessor, message) =>
             found.replace(
                 `if(!${id})return null;`,
                 () =>
@@ -463,7 +465,8 @@ const PATCHES = [
         // of the tab to pick one. Messages before the compaction are left out of that list.
         id: 'PATCH-REWIND-CONTEXT-SECTION',
         file: 'webview/index.js',
-        find: /for\(let ([\w$]+)=0;\1<([\w$]+)\.length;\1\+\+\)\{let ([\w$]+)=\2\[\1\];if\(\3\.type!=="user"\|\|\3\.isSynthetic\|\|!\3\.uuid\|\|\3\.parentToolUseId\)continue;/,
+        // 2.1.333 reads the list entry via a helper call instead of direct indexing.
+        find: /for\(let ([\w$]+)=0;\1<([\w$]+)\.length;\1\+\+\)\{let ([\w$]+)=(?:\2\[\1\]|[\w$]+\(\2,\1\));if\(\3\.type!=="user"\|\|\3\.isSynthetic\|\|!\3\.uuid\|\|\3\.parentToolUseId\)continue;/,
         replace: (found, _i, list, message) =>
             found.replace(
                 `||${message}.parentToolUseId)continue;`,
@@ -559,11 +562,10 @@ const PATCHES = [
         // tail is captured whole and re-emitted (the session row below does the same).
         id: 'PATCH-MAP-PROGRESS',
         file: 'webview/index.js',
-        find: /function ([\w$]+)\(\{agent:([\w$]+),waiting:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,900}?\.rowTitle[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:([\w$]+)\(([\w$]+),\{agent:\2\}\)\}\)([\s\S]{0,40}?)\]\}\)\}/,
-        replace: (_found, fn, agent, waiting, click, body, h, styles, metaH, meta, tail) =>
+        find: /function ([\w$]+)\(\{agent:([\w$]+),waiting:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,900}?),(([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,[\s\S]{0,200}\}\)),?([\s\S]{0,80}?)\]\}\)\}/,
+        replace: (_found, fn, agent, waiting, click, body, rowMetaSpan, h, styles, tail) =>
             `function ${fn}({agent:${agent},waiting:${waiting},onClick:${click}}){${body},` +
-            `${h}("span",{className:${styles}.rowMeta,children:${metaH}(${meta},{agent:${agent}})}),` +
-            `globalThis.__ccx?.mapProgress(${agent},void 0,${h})${tail}]})}`,
+            `${rowMetaSpan},globalThis.__ccx?.mapProgress(${agent},void 0,${h})${tail?','+tail:''}]})}`,
         where: 'replace',
     },
     {
