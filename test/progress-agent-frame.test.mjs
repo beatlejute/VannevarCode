@@ -38,6 +38,7 @@ try {
         get textContent() { return this._text || ''; }
         appendChild(child) { child.parentElement = this; this.children.push(child); return child; }
         addEventListener(type, listener) { (this.listeners[type] ||= []).push(listener); }
+        setAttribute() {}
         remove() {
             if (this.parentElement) this.parentElement.children = this.parentElement.children.filter((child) => child !== this);
             this.parentElement = null;
@@ -179,16 +180,31 @@ try {
         assert.doesNotMatch(frameText(), /3\/5/);
     });
 
-    test('task progress paints a bar beside the native frame note', () => {
+    test('task progress paints a full-width bar below the native frame row', () => {
+        messageListener({ data: {
+            type: 'ccx:progressSnapshot',
+            brokerInstanceId: 'native-frame-test',
+            revision: 0,
+            broker: {
+                nativeScopes: { [task.toolUseId]: { scopeId: 'native-scope', runId: 'native-run' } },
+                semanticByScope: { 'native-scope': { done: 3, total: 5, note: 'Inspect native telemetry' } },
+            },
+        } });
         emit();
         const frame = currentFrame();
         const head = frame.children.find((child) => child.className === 'ccx-agent-head');
-        const bar = head.children.find((child) => child.tagName === 'progress' && child.className === 'ccx-agent-progress');
-        assert.ok(bar, 'a task with progress gets a progress bar in its frame head');
+        const stage = frame.children.find((child) => child.className === 'ccx-agent-stage');
+        assert.ok(stage, 'a task with progress gets a stage row below its frame heading');
+        assert.ok(frame.children.indexOf(stage) > frame.children.indexOf(head), 'the stage row is below the heading');
+        const count = stage.children.find((child) => child.className === 'ccx-agent-count');
+        const note = stage.children.find((child) => child.className === 'ccx-agent-note');
+        const bar = stage.children.find((child) => child.tagName === 'progress' && child.className === 'ccx-agent-progress');
+        assert.equal(count.textContent, '3/5', 'the stage row shows the same done/total label as the root bar');
+        assert.equal(note.textContent, 'Inspect native telemetry', 'the stage row shows the progress note');
+        assert.ok(bar, 'the stage row contains a progress bar');
         assert.equal(Number(bar.max), 5, 'the bar total is the task progress total');
         assert.equal(Number(bar.value), 3, 'the bar value is the task progress done');
-        const note = head.children.find((child) => child.className === 'ccx-agent-note');
-        assert.ok(note, 'the note stays beside the bar');
+        assert.doesNotMatch(head.textContent, /3\/5/, 'the heading itself stays a single status row');
     });
 
     test('terminal task remains readable after it disappears from the live task map', () => {

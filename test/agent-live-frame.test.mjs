@@ -381,6 +381,49 @@ assert.ok(frameOf(mcpNode), 'a run_agent call gets a frame too');
 assert.match(titleOf(mcpNode), /deepseek/, 'and it is titled by the provider the run went out on');
 assert.deepStrictEqual(linesOf(mcpNode), ['ccx-agent-tool:Read src/host.js', 'ccx-agent-text:reading the watchers']);
 
+// A delegated run shows its own scoped progress in a full-width row below the frame header, and a
+// broker delta repaints the existing frame immediately rather than waiting for the periodic activity pass.
+const scopedBlock = { ...mcpBlock, id: 'toolu_mcp_scoped' };
+const scopedNode = toolNode(scopedBlock, true);
+toolNodes = [scopedNode];
+fromHost({
+    type: 'ccx:progressSnapshot',
+    brokerInstanceId: 'scoped-frame-test',
+    revision: 0,
+    broker: { semanticByScope: { 'scope-scoped': { done: 1, total: 3, note: 'Inspect' } }, nativeScopes: {} },
+});
+fromHost({
+    type: 'ccx:agentRuns',
+    runs: [{
+        session: 'cccccccc-1111-2222-3333-444444444444',
+        attemptId: 'attempt-scoped',
+        scopeId: 'scope-scoped',
+        profile: 'deepseek',
+        prompt: 'review src/host.js',
+        state: 'running',
+        startedAt: Date.now() - 1000,
+        events: [{ k: 'tool', n: 'Read' }],
+    }],
+});
+const scopedFrame = frameOf(scopedNode);
+const scopedHead = child(scopedFrame, 'ccx-agent-head');
+const scopedStage = child(scopedFrame, 'ccx-agent-stage');
+assert.ok(scopedStage, 'a scoped delegated run gets its progress row');
+assert.ok(scopedFrame.children.indexOf(scopedStage) > scopedFrame.children.indexOf(scopedHead), 'the progress row is below the run row');
+assert.equal(child(scopedStage, 'ccx-agent-count').textContent, '1/3');
+assert.equal(child(scopedStage, 'ccx-agent-note').textContent, 'Inspect');
+assert.equal(child(scopedStage, 'ccx-agent-progress').value, 1);
+fromHost({
+    type: 'ccx:progressDelta',
+    brokerInstanceId: 'scoped-frame-test',
+    revision: 1,
+    payload: { changedScopes: { 'scope-scoped': { done: 2, total: 3, note: 'Implement' } } },
+});
+assert.equal(child(scopedStage, 'ccx-agent-count').textContent, '2/3', 'scope deltas update the count immediately');
+assert.equal(child(scopedStage, 'ccx-agent-note').textContent, 'Implement', 'scope deltas update the note immediately');
+assert.equal(child(scopedStage, 'ccx-agent-progress').value, 2, 'scope deltas update the bar immediately');
+toolNodes = [mcpNode];
+
 // Nothing about a frame travels anywhere: the page sends the host nothing in response to a run.
 assert.equal(
     posted.filter((m) => m && typeof m.type === 'string' && m.type.startsWith('ccx:agent')).length,

@@ -919,6 +919,7 @@
             var snapPV = snapSem && typeof snapSem.planVersion === 'number' ? snapSem.planVersion : (rootProgress && typeof rootProgress.planVersion === 'number' ? rootProgress.planVersion : -1);
             if (snapPV >= 0 && snapPV !== rootProgressPlanVersion) { rootProgressPlanVersion = snapPV; rootProgressReplanPending = true; }
             renderRootProgress();
+            if (sessionObj) decorateAgentFrames();
             if (newProducer) publishRuntimeProgress(true);
         } else if (d.type === 'ccx:progressDelta') {
             if (progressDisabled || (disabledProgressBroker && d.brokerInstanceId === disabledProgressBroker)) return;
@@ -949,6 +950,7 @@
                 if (deltaPV >= 0 && deltaPV !== rootProgressPlanVersion) { rootProgressPlanVersion = deltaPV; rootProgressReplanPending = true; }
                 rootProgressRevision = d.revision;
                 renderRootProgress();
+                if (sessionObj) decorateAgentFrames();
             }
             // Older and equal revisions are ignored: the newest state always wins.
         } else if (d.type === 'ccx:icons') {
@@ -2056,23 +2058,35 @@
         caret.textContent = open ? '▾' : '▸';
         var title = ensureChild(head, 'ccx-agent-title', 'span');
         if (title.textContent !== meta.title) title.textContent = meta.title;
-        var progressBar = null;
-        for (var i = 0; i < head.children.length; i++) {
-            if (head.children[i].className === 'ccx-agent-progress') { progressBar = head.children[i]; break; }
-        }
-        if (meta.progress) {
-            if (!progressBar) {
-                progressBar = document.createElement('progress');
-                progressBar.className = 'ccx-agent-progress';
-                head.appendChild(progressBar);
-            }
-            progressBar.max = meta.progress.total;
-            progressBar.value = meta.progress.done;
-        } else if (progressBar) {
-            progressBar.remove();
-        }
         var note = ensureChild(head, 'ccx-agent-note', 'span');
         if (note.textContent !== meta.note) note.textContent = meta.note;
+
+        var progress = meta.progress;
+        var progressNote = progress && typeof progress.note === 'string' ? progress.note : '';
+        if (!progressNote && progress && Array.isArray(progress.plan)) {
+            var stageIndex = progress.done < progress.total ? progress.done : progress.total - 1;
+            if (typeof progress.plan[stageIndex] === 'string') progressNote = progress.plan[stageIndex];
+        }
+        var showProgress = meta.running && progress && Number.isInteger(progress.done) && Number.isInteger(progress.total)
+            && progress.total > 1 && progress.done >= 0 && progress.done <= progress.total && progressNote;
+        var progressStage = null;
+        for (var j = 0; j < frame.children.length; j++) {
+            if (frame.children[j].className === 'ccx-agent-stage') { progressStage = frame.children[j]; break; }
+        }
+        if (showProgress) {
+            progressStage = progressStage || ensureChild(frame, 'ccx-agent-stage');
+            var count = ensureChild(progressStage, 'ccx-agent-count', 'span');
+            count.textContent = progress.done + '/' + progress.total;
+            var stageNote = ensureChild(progressStage, 'ccx-agent-note', 'span');
+            stageNote.textContent = progressNote;
+            stageNote.setAttribute('title', progressNote);
+            var bar = ensureChild(progressStage, 'ccx-agent-progress', 'progress');
+            bar.max = progress.total;
+            bar.value = progress.done;
+            bar.setAttribute('aria-label', 'Task progress');
+        } else if (progressStage) {
+            progressStage.remove();
+        }
 
         var body = ensureChild(frame, 'ccx-agent-body');
         if (!open || !events) {
@@ -2220,13 +2234,15 @@
         var binding = nativeScopes[block.id];
         var semantic = binding && scopeSemantic[binding.scopeId];
         var semanticNote = semantic ? semantic.done + '/' + semantic.total : '';
-        var progress = null;
-        if (task && task.progress && typeof task.progress === 'object') {
-            var pd = task.progress.done, pt = task.progress.total;
-            if (Number.isInteger(pd) && Number.isInteger(pt) && pt > 0 && pd >= 0 && pd <= pt) {
-                progress = { done: pd, total: pt, note: typeof task.progress.note === 'string' ? task.progress.note : '' };
+        var progress = semantic && Number.isInteger(semantic.done) && Number.isInteger(semantic.total)
+            && semantic.total > 0 && semantic.done >= 0 && semantic.done <= semantic.total
+            ? {
+                done: semantic.done,
+                total: semantic.total,
+                note: typeof semantic.note === 'string' ? semantic.note : '',
+                plan: Array.isArray(semantic.plan) ? semantic.plan : undefined,
             }
-        }
+            : null;
         return {
             running: running,
             state: running ? 'running' : 'done',
@@ -2338,7 +2354,12 @@
                             + (typeof semantic.note === 'string' && semantic.note ? ' · ' + semantic.note : '')
                             + ' · ' + meta.note;
                         if (semantic.done >= 0 && semantic.done <= semantic.total) {
-                            meta.progress = { done: semantic.done, total: semantic.total, note: typeof semantic.note === 'string' ? semantic.note : '' };
+                            meta.progress = {
+                                done: semantic.done,
+                                total: semantic.total,
+                                note: typeof semantic.note === 'string' ? semantic.note : '',
+                                plan: Array.isArray(semantic.plan) ? semantic.plan : undefined,
+                            };
                         }
                     }
                     paintFrame(host, block.id, open, meta, tree);
@@ -5955,7 +5976,10 @@
         '.ccx-agent-caret{flex:0 0 auto;width:10px;opacity:.6}',
         '.ccx-agent-title{flex:0 1 auto;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.95}',
         '.ccx-agent-note{margin-left:auto;flex:0 0 auto;opacity:.55;font-size:10px;white-space:nowrap}',
-        '.ccx-agent-progress{flex:0 0 auto;width:96px;height:7px;margin-left:6px;accent-color:var(--vscode-progressBar-background, var(--vscode-textLink-foreground))}',
+        '.ccx-agent-stage{display:grid;grid-template-columns:5ch minmax(0,1fr);align-items:center;column-gap:8px;row-gap:4px;min-width:0;padding:3px 8px 6px}',
+        '.ccx-agent-count{min-width:5ch;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}',
+        '.ccx-agent-stage .ccx-agent-note{display:block;min-width:0;margin:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}',
+        '.ccx-agent-progress{grid-column:1/-1;display:block;width:100%;height:6px;margin:0;accent-color:var(--vscode-progressBar-background, var(--vscode-textLink-foreground))}',
         // Capped and scrollable rather than free to grow: a long run would otherwise push the rest of
         // the turn off the screen every time it printed a line.
         '.ccx-agent-frame[data-ccx-open="0"] .ccx-agent-body{display:none}',
