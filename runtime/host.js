@@ -963,9 +963,35 @@ function stripForeignMessageIds(sessionId) {
 // The proxy translators drop `mcp_tool_use` blocks when the request passes through them, but a
 // direct upstream never sees the translation. Strip the blocks from the transcript on the spawn
 // that leaves Anthropic, mirroring stripForeignMessageIds which runs on the way back in.
+//
+// Transcripts reach hundreds of megabytes and every session open would otherwise pay a full
+// read-split-join synchronously in the extension host, so the pass is gated twice: a chunked byte
+// scan answers "does this file even carry the block type" without building any giant string, and a
+// size+mtime memo (S.mcpStripScan) skips the scan entirely for a file already seen clean. A size
+// re-check before the read and again before the write keeps a CLI appending mid-pass from losing
+// its tail or having its handle truncated under it.
 function stripMcpToolUseBlocks(sessionId) {
     const file = transcriptPathFor(sessionId);
     if (!file) return 0;
+    let size = 0;
+    let mtimeMs = 0;
+    try {
+        ({ size, mtimeMs } = fs.statSync(file));
+    } catch {
+        return 0;
+    }
+    const memo = (S.mcpStripScan ||= new Map());
+    const seen = memo.get(sessionId);
+    if (seen && seen.size === size && seen.mtimeMs === mtimeMs) return 0;
+    if (!transcriptHasMarker(file, size)) {
+        memo.set(sessionId, { size, mtimeMs });
+        return 0;
+    }
+    try {
+        if (fs.statSync(file).size !== size) return 0;
+    } catch {
+        return 0;
+    }
     let lines;
     try {
         lines = fs.readFileSync(file, 'utf8').split('\n');
@@ -983,13 +1009,22 @@ function stripMcpToolUseBlocks(sessionId) {
         }
         const message = row && row.message;
         if (!message || !Array.isArray(message.content)) return line;
-        const before = message.content.length;
+        const had = message.content.filter((b) => b && b.type === 'mcp_tool_use').length;
+        if (!had) return line;
         message.content = message.content.filter((b) => !(b && b.type === 'mcp_tool_use'));
-        if (message.content.length === before) return line;
-        stripped += before - message.content.length;
+        if (!message.content.length) message.content = [{ type: 'text', text: '[MCP tool call]' }];
+        stripped += had;
         return JSON.stringify(row);
     });
-    if (!stripped) return 0;
+    if (!stripped) {
+        memo.set(sessionId, { size, mtimeMs });
+        return 0;
+    }
+    try {
+        if (fs.statSync(file).size !== size) return 0;
+    } catch {
+        return 0;
+    }
     try {
         fs.writeFileSync(file, out.join('\n'), 'utf8');
     } catch (e) {
@@ -999,7 +1034,39 @@ function stripMcpToolUseBlocks(sessionId) {
     S.transcriptTextCache && S.transcriptTextCache.delete(sessionId);
     dlog('mcp_tool_use blocks stripped', { session: sessionId, blocks: stripped });
     console.log(`ccx: dropped ${stripped} mcp_tool_use block(s) from ${sessionId} before a non-Anthropic spawn`);
+    try {
+        const st = fs.statSync(file);
+        memo.set(sessionId, { size: st.size, mtimeMs: st.mtimeMs });
+    } catch {}
     return stripped;
+}
+
+// Sequential byte scan for the `mcp_tool_use` marker in bounded chunks. Consecutive reads overlap
+// by needle-minus-one bytes, so a marker split across a chunk boundary is still found; the scan
+// only decides whether a rewrite is needed at all, and any failure answers "yes" — the safe side,
+// where the caller falls through to the full pass it would have run without the scan.
+function transcriptHasMarker(file, size) {
+    const NEEDLE = Buffer.from('mcp_tool_use');
+    const CHUNK = 1 << 20;
+    const buffer = Buffer.alloc(CHUNK + NEEDLE.length);
+    let fd = null;
+    try {
+        fd = fs.openSync(file, 'r');
+        for (let start = 0; start < size; start += CHUNK) {
+            const want = Math.min(buffer.length, size - start);
+            const read = fs.readSync(fd, buffer, 0, want, start);
+            if (read <= 0) break;
+            if (buffer.subarray(0, read).includes(NEEDLE)) return true;
+        }
+        return false;
+    } catch {
+        return true;
+    } finally {
+        if (fd !== null)
+            try {
+                fs.closeSync(fd);
+            } catch {}
+    }
 }
 
 // --- Live view of a delegated agent ---------------------------------------------------------

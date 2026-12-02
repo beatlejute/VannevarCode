@@ -407,12 +407,17 @@ const PATCHES = [
         // disk, and gives each boundary back its real parent. The relink loop that follows is the
         // anchor, so the hook cannot drift in front of the index it needs. Only the first parameter is
         // captured: 2.1.284 gave the walk a second, optional one that reports the leaf it chose.
+        //
+        // 2.1.333 builds children sets for compaction anchors between the index and the relink, so the
+        // two loops are no longer adjacent and the span between them is captured. The gap is real code
+        // — dropping it deleted the anchor bookkeeping and with it the opening of every compacted
+        // session — so it is re-emitted verbatim, with the hook between the gap and the relink.
         id: 'PATCH-HISTORY-STITCH-COMPACTIONS',
         file: 'extension.js',
         hits: 2,
         find: /(async function [\w$]+\(([\w$]+)(?:,[\w$]+)*\)\{let ([\w$]+)=new Map;for\(let ([\w$]+) of \2\)\3\.set\(\4\.uuid,\4\);)([\s\S]{0,600}?)(let [\w$]+=0;for\(let ([\w$]+) of \3\.values\(\)\)\{if\(\7\.type!=="system"\|\|\7\.subtype!=="compact_boundary"\)continue;)/,
-        replace: (_found, index, _lines, byUuid, _line, _gap, relink) =>
-            `${index}(()=>{try{${HOST_LOAD}require(__p).stitchCompactions(${byUuid})}catch(__e){}})();${relink}`,
+        replace: (_found, index, _lines, byUuid, _line, gap, relink) =>
+            `${index}${gap}(()=>{try{${HOST_LOAD}require(__p).stitchCompactions(${byUuid})}catch(__e){}})();${relink}`,
         where: 'replace',
     },
     {
@@ -1202,6 +1207,12 @@ function withLock(dir, run) {
     }
 }
 
+// The patch list and the match expander are exported for tests; everything below is the command
+// itself and runs only when this file is the entrypoint, not when a test imports it.
+export { PATCHES, expand };
+
+const isEntrypoint = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isEntrypoint) {
 // The registry check answers without touching the machine, so it runs before the extension is
 // looked for: on a machine with no Claude Code installed it still has an answer to give.
 if (process.argv.includes('--validate-registry')) {
@@ -1257,4 +1268,5 @@ else {
     // installs a Vannevar Code that carries signatures checked against this release.
     if (failure) throw failure;
     if (applied) console.log('\nDone. Reload VS Code window (Ctrl+Shift+P → Developer: Reload Window).');
+}
 }

@@ -57,6 +57,8 @@ const testFiles = [
     'test/fresh-tab-switch.test.mjs',
     'test/resume-guard.test.mjs',
     'test/foreign-message-id.test.mjs',
+    'test/mcp-tool-use-strip.test.mjs',
+    'test/stitch-gap.test.mjs',
     'test/compact-on-switch.test.mjs',
     'test/model-indicator.test.mjs',
     'test/content-search.test.mjs',
