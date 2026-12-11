@@ -44,6 +44,12 @@ try {
 const A = 'aaaaaaaa-1111-4222-8333-444444444444';
 const B = 'bbbbbbbb-1111-4222-8333-444444444444';
 const PINNED_FILE = join(runtime, 'pinned.json');
+// A served pin must have a transcript behind it: the projects dir is where the host looks.
+const projectDir = join(home, '.claude', 'projects', 'p--workspace');
+mkdirSync(projectDir, { recursive: true });
+const transcriptOf = (id) => join(projectDir, `${id}.jsonl`);
+writeFileSync(transcriptOf(A), '{}\n');
+writeFileSync(transcriptOf(B), '{}\n');
 
 function fakeWebview() {
     const handlers = [];
@@ -102,6 +108,19 @@ assert.deepEqual(JSON.parse(readFileSync(PINNED_FILE, 'utf8')), [B]);
 writeFileSync(PINNED_FILE, '{"not":"a list"}');
 const t2 = fakeWebview();
 assert.deepEqual(lastState(t2).pinnedSessions, [], 'a corrupt pinned.json must degrade to no pins');
+
+// 9. A pin whose transcript was deleted outside the picker — a retention pass, a hand delete —
+//    stops being served and leaves the file: the card it held opens nothing and fails instead.
+const t3 = fakeWebview();
+t3.send({ type: 'ccx:pinSession', sessionId: A, pinned: true });
+t3.send({ type: 'ccx:pinSession', sessionId: B, pinned: true });
+assert.deepEqual(lastState(t3).pinnedSessions, [A, B], 'both live pins are served');
+rmSync(transcriptOf(A), { force: true });
+t3.posted.length = 0;
+t3.send({ type: 'ccx:pinSession', sessionId: B, pinned: true });
+assert.deepEqual(lastState(t3).pinnedSessions, [B], 'a pin with no transcript is not served');
+assert.deepEqual(JSON.parse(readFileSync(PINNED_FILE, 'utf8')), [B], 'a pin with no transcript leaves the file');
+assert.ok(!existsSync(join(projectDir, `${A}.jsonl`)), 'nothing recreates the deleted transcript');
 
 console.log('OK — the host stores, prunes and republishes the pinned list');
 
@@ -417,7 +436,8 @@ const page = readFileSync(new URL('../runtime/webview.js', import.meta.url), 'ut
 assert.ok(/onPinState: onPinState/.test(page) && /pinSort: pinSort/.test(page), 'window.__ccx must expose both hooks');
 const host = readFileSync(new URL('../runtime/host.js', import.meta.url), 'utf8');
 assert.ok(/m\.type === 'ccx:pinSession'/.test(host), 'the host must answer ccx:pinSession');
-assert.ok(/pinnedSessions: loadPinned\(\)/.test(host), 'every state push must carry the pinned list');
+assert.ok(/pinnedSessions: livePinned\(\)/.test(host), 'every state push must carry the pinned list');
+assert.ok(/function livePinned/.test(host), 'a pin whose transcript is gone must stop being served');
 assert.ok(/function forgetPinned/.test(host), 'a deleted session must be able to lose its pin');
 
 console.log('\nOK — pinned sessions float to the top of the history list');

@@ -717,6 +717,18 @@ function forgetPinned(sessionId) {
     return true;
 }
 
+// forgetPinned runs only on a delete made through the picker. A transcript removed any other way —
+// a Claude Code retention pass, a hand delete — leaves the pin holding a card with nothing behind
+// it, and opening that card fails with "Couldn't open this session". The served list drops pins
+// whose transcript no longer exists anywhere on disk and takes them out of the file in the same
+// pass; a live pin costs one transcript lookup per state push, and the healing write happens once.
+function livePinned() {
+    const list = loadPinned();
+    const alive = list.filter((id) => transcriptExists(id));
+    if (alive.length !== list.length) writeJson(PINNED_FILE, alive);
+    return alive;
+}
+
 function profileFromSettings() {
     const env = currentEnv();
     for (const name of listProfiles()) if (profileMatchesEnv(name, env)) return name;
@@ -2355,7 +2367,7 @@ function stateFor(sessionId, webview) {
         attachmentPrompts: attachmentPrompts(),
         hiddenMessages: hiddenMessagesFor(sessionId),
         // Not about this tab's session — the whole list, since the history list is what reads it
-        pinnedSessions: loadPinned(),
+        pinnedSessions: livePinned(),
         historyBeforeCompaction: historyBeforeCompaction(),
         // Drawn on the "Sign in to ChatGPT" row in Settings. `signingIn` is host state, not file
         // state: a flow already running is what the row has to show instead of starting a second one.
