@@ -61,7 +61,6 @@ const testFiles = [
     'test/stitch-gap.test.mjs',
     'test/compact-on-switch.test.mjs',
     'test/model-indicator.test.mjs',
-    'test/content-search.test.mjs',
     'test/retract-last-message.test.mjs',
     'test/spellcheck.test.mjs',
     'test/model-routing.test.mjs',

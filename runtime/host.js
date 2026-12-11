@@ -1392,73 +1392,6 @@ function requestAgentStop(sessionId, attemptId, requesterOwner) {
     return { ok: true };
 }
 
-// --- Content search for the session picker --------------------------------------------------
-//
-// The stock search box only matches a row's title and git branch, both already in memory for every
-// visible row. Matching the conversation itself means reading the transcript, so it stays a separate,
-// lazy pass: the webview sends the ids it currently has on screen, keyed on a search query, and this
-// greps each one's raw .jsonl text — no JSON parsing, the query sits in the encoded message content
-// either way and parsing every line just to throw the structure away buys nothing.
-//
-// Cached per session on mtime+size, because the picker searches on every keystroke's pause and a
-// transcript that has not changed since the last one costs nothing to check again. Capped rather than
-// left to grow: transcripts run from a few KB to several MB, and a long-lived window that has searched
-// its way through a large history should not end up holding all of it in memory at once.
-const MAX_CACHED_TRANSCRIPTS = 200;
-
-function transcriptSearchText(sessionId) {
-    const file = transcriptPathFor(sessionId);
-    if (!file) return null;
-    const cache = (S.transcriptTextCache ||= new Map());
-    try {
-        const { mtimeMs, size } = fs.statSync(file);
-        const hit = cache.get(sessionId);
-        if (hit && hit.mtimeMs === mtimeMs && hit.size === size) return hit.lower;
-        const raw = fs.readFileSync(file, 'utf8');
-        let lower;
-        const hidden = hiddenMessagesFor(sessionId);
-        if (hidden.length) {
-            // A retracted message must stop matching content search. That means parsing per line to
-            // know each line's uuid — a cost only paid for sessions that have retracted something;
-            // every other session keeps the plain raw-text grep.
-            const skip = new Set(hidden);
-            const parts = [];
-            for (const line of raw.split('\n')) {
-                if (!line) continue;
-                let row;
-                try {
-                    row = JSON.parse(line);
-                } catch {
-                    parts.push(line.toLowerCase());
-                    continue;
-                }
-                if (row && typeof row.uuid === 'string' && skip.has(row.uuid)) continue;
-                parts.push(line.toLowerCase());
-            }
-            lower = parts.join('\n');
-        } else {
-            lower = raw.toLowerCase();
-        }
-        if (cache.size >= MAX_CACHED_TRANSCRIPTS) cache.delete(cache.keys().next().value);
-        cache.set(sessionId, { mtimeMs, size, lower });
-        return lower;
-    } catch {
-        return null;
-    }
-}
-
-function searchTranscripts(query, sessionIds) {
-    const needle = (query || '').toLowerCase().trim();
-    if (!needle || !Array.isArray(sessionIds)) return [];
-    const out = [];
-    for (const id of sessionIds) {
-        if (typeof id !== 'string') continue;
-        const text = transcriptSearchText(id);
-        if (text && text.includes(needle)) out.push(id);
-    }
-    return out;
-}
-
 // --- History before compaction ---------------------------------------------------------------
 //
 // A compaction deletes nothing. The CLI appends a compact_boundary and a summary, and every line
@@ -3336,8 +3269,6 @@ function attachWebview(webview) {
             } catch (e) {
                 vscode.window.showErrorMessage(`Provider switch failed: ${e.message}`);
             }
-        } else if (m.type === 'ccx:searchContent') {
-            post(webview, { type: 'ccx:searchResults', seq: m.seq, matches: searchTranscripts(m.query, m.sessionIds) });
         } else if (m.type === 'ccx:openResource') {
             openResource(m, webview);
         } else if (m.type === 'ccx:spellcheck') {

@@ -425,8 +425,8 @@ assert.ok(
     'the open-state accessor must be handed over from its own injection point',
 );
 assert.ok(
-    /pinSort\(\$\{\w+\},ccxPinnedIds,globalThis\.__ccxOpenState,globalThis\.__ccxTitleMatches\)/.test(patcher),
-    'the rendered list must go through pinSort, carrying the openState accessor and the name matches',
+    /pinSort\(\$\{\w+\},ccxPinnedIds,globalThis\.__ccxOpenState\)/.test(patcher),
+    'the rendered list must go through pinSort, carrying the openState accessor',
 );
 assert.ok(
     /,ccxPinSorted=\(\$\{sorted\}=globalThis/.test(patcher),

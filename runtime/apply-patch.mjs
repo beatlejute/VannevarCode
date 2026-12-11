@@ -83,8 +83,11 @@ const PATCHES = [
         file: 'extension.js',
         // Since 2.1.312 the module tag also carries an id (`<script id="${d04}" nonce="${B}" …>`),
         // so the opening is captured whole instead of being rebuilt from the nonce.
-        find: /getHtmlForWebview\(([\w$]+)[^)]*\)\{[\s\S]*?(<script (?:id="\$\{[\w$]+\}" )?nonce="\$\{([\w$]+)\}") src="\$\{[\w$]+\}" type="module"><\/script>/,
-        replace: (found, webview, opening, nonce) => {
+        // 2.1.345 destructures the first parameter (`{webview:e,onDidDispose:t}`), so the webview
+        // local is captured from either the simple or the destructured form.
+        find: /getHtmlForWebview\((?:([\w$]+)|\{webview:([\w$]+)[^}]*\})[^)]*\)\{[\s\S]*?(<script (?:id="\$\{[\w$]+\}" )?nonce="\$\{([\w$]+)\}") src="\$\{[\w$]+\}" type="module"><\/script>/,
+        replace: (found, simple, destructured, opening, nonce) => {
+            const webview = simple || destructured;
             return found.replace(
                 opening,
                 () =>
@@ -188,7 +191,8 @@ const PATCHES = [
         file: 'webview/index.js',
         // 2.1.312 renames the config read to `drawnClaudeConfig` and hands the resolved model a
         // different third argument, so both halves are matched loosely instead of literally.
-        find: /let ([\w$]+)=([\w$]+)\.modelSelection\.value,([\w$]+)=[\w$]+\(\2\.(?:drawn)?[Cc]laudeConfig\.value\),([\w$]+)=[^;]*?,\2\.lastServedModel\.value,[^;]*?;([\w$]+)\.commandRegistry\.registerAction\(\{id:"model",label:"Switch model…",description:"Change the AI model",trailingComponent:[^;]*?\?([\w$]+)\("span"/,
+        // 2.1.345 renames the selection read to `namedModel` and drops the ellipsis from the label.
+        find: /let ([\w$]+)=([\w$]+)\.(?:modelSelection|namedModel)\.value,([\w$]+)=[\w$]+\(\2\.(?:drawn)?[Cc]laudeConfig\.value\),([\w$]+)=[^;]*?,\2\.lastServedModel\.value,[^;]*?;([\w$]+)\.commandRegistry\.registerAction\(\{id:"model",label:"Switch model(?:…|\\u2026)?",description:"Change the AI model",trailingComponent:[^;]*?\?([\w$]+)\("span"/,
         replace: (found, _sel, session, _cfg, label, ctx, jsx) =>
             found.replace(
                 `${ctx}.commandRegistry.registerAction({id:"model"`,
@@ -208,7 +212,8 @@ const PATCHES = [
         // bridged by a bounded lazy gap rather than enumerated.
         // 2.1.333 assigns the pill props without `let` (reassignment in a larger expression)
         // and nests a spread object with braces, so the gap is bridged and `let` is optional.
-        find: /(?:let )?([\w$]+)=\{label:([\w$]+),effort:([\w$]+),[\s\S]{0,400}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
+        // 2.1.345 inserts an `address:` prop between label and effort, so that gap is bridged too.
+        find: /(?:let )?([\w$]+)=\{label:([\w$]+),[\s\S]{0,200}?effort:([\w$]+),[\s\S]{0,400}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
         replace: (found, _props, label, _effort, _menu, session) =>
             found.replace(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`),
         where: 'replace',
@@ -231,70 +236,34 @@ const PATCHES = [
             `${beforeAccount}"ccx-health","account-usage"]/*__ccx*/`,
         where: 'replace',
     },
-    // --- Search sessions by content, and pinned sessions (five hooks in one component) -----------
+    // --- Pinned sessions (three hooks in the session-list component) -----------------------------
     //
-    // The stock search box only matches a row's title and git branch, both computed client-side. A
-    // query the user actually typed to find a conversation is usually neither — it is something that
-    // was SAID — so this adds a second, lazy pass over the transcript itself, run on the host. All
-    // five anchors sit in the same component (the one rendering "Search sessions…"), captured
-    // structurally because a `$`-prefixed parameter name (`$e`) needs `[\w$]+`, not `\w+`, to survive
-    // the round trip; a plain `\w+` silently fails to match on this component and nowhere else.
+    // The stock list is re-derived from scratch on every render, so a pin cannot be a DOM move: it is
+    // a sort applied where the app computes the list. These anchors sit in the component rendering
+    // "Search sessions…", captured structurally because a `$`-prefixed parameter name (`$e`) needs
+    // `[\w$]+`, not `\w+`, to survive the round trip; a plain `\w+` silently fails to match there.
     {
-        // Right where the search query's own state is declared: adds two more state pairs — the ids
-        // the host reports back for content search, and the pinned session ids — and hands both
-        // setters to the page in the same expression, the same way injection point #4 hands over the
-        // registry and session. Both hook aliases are captured rather than hardcoded — useState
-        // (2.1.233: `ne`, 2.1.235–2.1.238: `ie`) and useRef (2.1.235: `ge`, 2.1.238: `_e`) are locals
-        // like any other, and the minifier renames them at will. The useRef one was hardcoded until
-        // 2.1.238 renamed it and this was the only signature to break.
+        // Right where the search query's own state is declared: adds the pinned session ids state
+        // pair and hands its setter to the page in the same expression, the same way injection point
+        // #4 hands over the registry and session. Both hook aliases are captured rather than
+        // hardcoded — useState and useRef are locals like any other, and the minifier renames them at
+        // will.
         //
         // Pinning has to be state rather than a value the page reads at render time: nothing in the
         // component re-runs when a pin is toggled, so without a state write the list would keep its
         // old order until something else happened to re-render it.
         //
-        // 2.1.259 slid two more declarations between the query state and the rename state — the new
-        // session filter (`[M1,c]=Y1(by)`) and the predicate derived from it (`_1=IJ0(M1)`). The three
-        // used to be adjacent, so the signature simply named them in a row; now it carries a lazy gap
-        // that is captured and re-emitted verbatim. Anchoring on the pair that still brackets the
-        // insertion keeps the match unique — a bare `useState("")` is not.
+        // 2.1.259 slid two more declarations between the query state and the rename state; 2.1.345
+        // put another pair between the rename state and the refs map. Both gaps are captured and
+        // re-emitted verbatim. Anchoring on the pair that still brackets the insertion keeps the
+        // match unique — a bare `useState("")` is not.
         id: 'PATCH-WEBVIEW-SEARCH-STATE',
         file: 'webview/index.js',
-        find: /,\[([\w$]+),([\w$]+)\]=([\w$]+)\(""\),([\s\S]{0,160}?)\[([\w$]+),([\w$]+)\]=\3\(null\),([\w$]+)=([\w$]+)\(new Map\)/,
-        replace: (_found, query, setQuery, useState, between, renaming, setRenaming, refs, useRef) =>
-            `,[${query},${setQuery}]=${useState}(""),[ccxContentMatches,ccxSetContentMatches]=${useState}(null),` +
-            `[ccxPinnedIds,ccxSetPinnedIds]=${useState}(null),` +
-            `ccxHandoff=(globalThis.__ccx&&globalThis.__ccx.onSearchState&&globalThis.__ccx.onSearchState(ccxSetContentMatches)),` +
+        find: /,\[([\w$]+),([\w$]+)\]=([\w$]+)\(""\),([\s\S]{0,160}?)\[([\w$]+),([\w$]+)\]=\3\(null\),([\s\S]{0,100}?)([\w$]+)=([\w$]+)\(new Map\)/,
+        replace: (_found, query, setQuery, useState, between, renaming, setRenaming, gap2, refs, useRef) =>
+            `,[${query},${setQuery}]=${useState}(""),[ccxPinnedIds,ccxSetPinnedIds]=${useState}(null),` +
             `ccxPinHandoff=(globalThis.__ccx&&globalThis.__ccx.onPinState&&globalThis.__ccx.onPinState(ccxSetPinnedIds)),` +
-            `${between}[${renaming},${setRenaming}]=${useState}(null),${refs}=${useRef}(new Map)`,
-        where: 'replace',
-    },
-    {
-        // The title/branch filter itself: OR in a content match, and expose the unfiltered candidate
-        // list globally in the same expression — the onChange hook below needs it, and this is the one
-        // place its variable name (`te`, but renamed on every release) is already in scope and captured.
-        //
-        // 2.1.259 hoisted the lower-cased query out of the callback: what was
-        // `filter((s)=>{let q=query.toLowerCase();return …})` is now `q=query.toLowerCase(),result=…filter((s)=>…)`
-        // with a concise arrow body. The hoisted local is the anchor's first capture now, and the
-        // rewritten predicate has to stay an expression — a `{…}` body here would return undefined.
-        //
-        // The predicate is also where the two kinds of hit are told apart, because it is the only place
-        // that evaluates the name half: every id whose own name or branch matched is recorded in
-        // __ccxTitleMatches, and #9's sort reads that set to rank name hits above transcript-only ones.
-        // The set is rebuilt on every render — this expression re-runs with the component, and a set
-        // left over from an earlier query would rank rows by a word no longer in the box. A query-less
-        // render sets it to null instead, which is the sort's signal that there is nothing to rank by.
-        id: 'PATCH-WEBVIEW-SEARCH-FILTER',
-        file: 'webview/index.js',
-        find: /([\w$]+)=([\w$]+)\.toLowerCase\(\),([\w$]+)=\2\?([\w$]+)\.filter\(\(([\w$]+)\)=>([\w$]+)\(\5\)\.toLowerCase\(\)\.includes\(\1\)\|\|\(\5\.gitBranch\.value\?\.toLowerCase\(\)\.includes\(\1\)\?\?!1\)\):\4/,
-        replace: (_found, lowerQ, query, result, source, item, titleFn) =>
-            `${lowerQ}=${query}.toLowerCase(),${result}=(globalThis.__ccxSearchCandidates=${source},` +
-            `globalThis.__ccxTitleMatches=${query}?new Set():null,` +
-            `${query}?${source}.filter((${item})=>` +
-            `(${titleFn}(${item}).toLowerCase().includes(${lowerQ})||` +
-            `(${item}.gitBranch.value?.toLowerCase().includes(${lowerQ})??!1))` +
-            `?(globalThis.__ccxTitleMatches.add(${item}.sessionId.value),!0)` +
-            `:(ccxContentMatches?ccxContentMatches.has(${item}.sessionId.value):!1)):${source})`,
+            `${between}[${renaming},${setRenaming}]=${useState}(null),${gap2}${refs}=${useRef}(new Map)`,
         where: 'replace',
     },
     {
@@ -302,9 +271,8 @@ const PATCHES = [
         // signature. pinSort needs it to rank a row — "running"/"waiting"/"idle"/"unread" — and through
         // 2.1.258 the accessor sat directly after the memo, so one anchor covered both.
         //
-        // 2.1.259 moved it ABOVE the memo, with the search filter (#7) in between, so a single anchor
-        // spanning the pair would overlap that point's own match. Two short anchors do not, and the
-        // handoff travels the same way #7 already hands its candidate list to #10.
+        // 2.1.259 moved it ABOVE the memo, so a single anchor spanning the pair would overlap that
+        // point's own match. Two short anchors do not.
         //
         // `openState:` is a property name rather than a minified local, which makes this the steadiest
         // anchor in the component. The assignment rides the same `let` chain, so it re-runs on every
@@ -340,34 +308,20 @@ const PATCHES = [
         // its title ranks above one found only in its transcript. It is read off globalThis for the
         // same reason the accessor is — #7's locals are a statement away and not in scope here — and
         // it is null on a query-less render, which leaves the order as pins-and-liveness alone.
+        // Through 2.1.333 the list is a partition memo that takes the filter's result. 2.1.345 drops
+        // the memo and renders the filter's list directly, so the anchor takes whichever the release
+        // has: the memo when present, otherwise the filter (the negative lookahead keeps the filter
+        // branch from also matching on builds that still carry the memo).
         id: 'PATCH-WEBVIEW-PIN-SORT',
         file: 'webview/index.js',
-        find: /,([\w$]+)=[\w$]+\(\(\)=>\{if\(!([\w$]+)\)return ([\w$]+);return [\w$]+\(\3,\(([\w$]+)\)=>[\w$]+\(\4\)===!0\)\},\[\3,\2,[\w$]+\]\)/,
-        replace: (found, sorted) =>
-            found +
-            `,ccxPinSorted=(${sorted}=globalThis.__ccx&&globalThis.__ccx.pinSort` +
-            `?globalThis.__ccx.pinSort(${sorted},ccxPinnedIds,globalThis.__ccxOpenState,globalThis.__ccxTitleMatches)` +
-            `:${sorted})`,
-        where: 'replace',
-    },
-    {
-        // The search input: forwards every keystroke to the host lookup, on top of whatever the stock
-        // handler already does. Reads the candidate list back off globalThis rather than a captured
-        // variable name, since the list is computed a different statement away from the input and
-        // re-anchoring across that span would be one large, fragile match instead of two small ones.
-        //
-        // The body is captured whole and re-emitted verbatim rather than rebuilt from a captured setter
-        // name. Through 2.1.269 it was a single bare call — `(X1)=>i1(X1.target.value)` — and 2.1.272
-        // made it a block with a second setter in it, `{X0(Y1.target.value),I2(!0)}`, which a signature
-        // spelling out one call could not match. Taking the block as an opaque statement list means the
-        // next statement they add inside it rides along instead of stopping the patch.
-        id: 'PATCH-WEBVIEW-SEARCH-QUERY',
-        file: 'webview/index.js',
-        find: /onChange:\(([\w$]+)\)=>\{([^{}]*)\},placeholder:"Search sessions…"/,
-        replace: (_found, param, body) =>
-            `onChange:(${param})=>{${body};` +
-            `globalThis.__ccx&&globalThis.__ccx.onSearchQuery&&globalThis.__ccx.onSearchQuery(${param}.target.value,` +
-            `(globalThis.__ccxSearchCandidates||[]).map((s)=>s.sessionId.value))},placeholder:"Search sessions…"`,
+        find: /,(?:([\w$]+)=[\w$]+\(\(\)=>\{if\(!([\w$]+)\)return ([\w$]+);return [\w$]+\(\3,\(([\w$]+)\)=>[\w$]+\(\4\)===!0\)\},\[\3,\2,[\w$]+\]\)|([\w$]+)=!([\w$]+)\?([\w$]+):\7\.filter\(\(([\w$]+)\)=>\{[\s\S]{0,200}?\}\)(?!,[\w$]+=[\w$]+\(\(\)=>\{if\())/,
+        replace: (found, sortedMemo, _q, _l, _item, sortedFilter) => {
+            const sorted = sortedMemo || sortedFilter;
+            return found +
+                `,ccxPinSorted=(${sorted}=globalThis.__ccx&&globalThis.__ccx.pinSort` +
+                `?globalThis.__ccx.pinSort(${sorted},ccxPinnedIds,globalThis.__ccxOpenState)` +
+                `:${sorted})`;
+        },
         where: 'replace',
     },
     {
@@ -391,7 +345,7 @@ const PATCHES = [
         replace: (_found, grouping, groupsOn, query, result, groupFn, groups, list, idOf, isArchived) =>
             `${grouping}=${groupsOn}&&!${query},${result}=${groupFn}(${grouping}?${groups}:[],${list},${idOf},` +
             `globalThis.__ccx&&globalThis.__ccx.archivedFilter` +
-            `?globalThis.__ccx.archivedFilter(${isArchived},globalThis.__ccxTitleMatches):${isArchived})`,
+            `?globalThis.__ccx.archivedFilter(${isArchived}):${isArchived})`,
         where: 'replace',
     },
     // --- History before compaction (five hooks, all inert while the switch is off) ---------------
@@ -414,7 +368,7 @@ const PATCHES = [
         // session — so it is re-emitted verbatim, with the hook between the gap and the relink.
         id: 'PATCH-HISTORY-STITCH-COMPACTIONS',
         file: 'extension.js',
-        hits: 2,
+        hits: [1, 2],
         find: /(async function [\w$]+\(([\w$]+)(?:,[\w$]+)*\)\{let ([\w$]+)=new Map;for\(let ([\w$]+) of \2\)\3\.set\(\4\.uuid,\4\);)([\s\S]{0,600}?)(let [\w$]+=0;for\(let ([\w$]+) of \3\.values\(\)\)\{if\(\7\.type!=="system"\|\|\7\.subtype!=="compact_boundary"\)continue;)/,
         replace: (_found, index, _lines, byUuid, _line, gap, relink) =>
             `${index}${gap}(()=>{try{${HOST_LOAD}require(__p).stitchCompactions(${byUuid})}catch(__e){}})();${relink}`,
@@ -426,7 +380,7 @@ const PATCHES = [
         // variable, and setting it in the extension host would leak into every CLI it spawns.
         id: 'PATCH-HISTORY-BEFORE-COMPACTION',
         file: 'extension.js',
-        hits: 2,
+        hits: [1, 2],
         find: /if\(([\w$]+)>([\w$]+)&&!([\w$]+)\.CLAUDE_CODE_DISABLE_PRECOMPACT_SKIP\)(return\(await [\w$]+\()/,
         replace: (_found, size, limit, env, tail) =>
             `if(${size}>${limit}&&!${env}.CLAUDE_CODE_DISABLE_PRECOMPACT_SKIP&&` +
@@ -470,15 +424,18 @@ const PATCHES = [
         // of the tab to pick one. Messages before the compaction are left out of that list.
         id: 'PATCH-REWIND-CONTEXT-SECTION',
         file: 'webview/index.js',
-        // 2.1.333 reads the list entry via a helper call instead of direct indexing.
-        find: /for\(let ([\w$]+)=0;\1<([\w$]+)\.length;\1\+\+\)\{let ([\w$]+)=(?:\2\[\1\]|[\w$]+\(\2,\1\));if\(\3\.type!=="user"\|\|\3\.isSynthetic\|\|!\3\.uuid\|\|\3\.parentToolUseId\)continue;/,
-        replace: (found, _i, list, message) =>
-            found.replace(
+        // 2.1.333 reads the list entry via a helper call instead of direct indexing; 2.1.345
+        // walks `entries()` instead of an index counter and adds an `isUnsent` skip.
+        find: /for\(let\s*(?:[\w$]+=0;[\w$]+<([\w$]+)\.length;[\w$]+\+\+\)\{let [\w$]+=(?:\1\[[\w$]+\]|[\w$]+\(\1,[\w$]+\));|\[[\w$]+,([\w$]+)\]\s*of\s*([\w$]+)\.entries\(\)\)\{)if\(([\w$]+)\.type!=="user"\|\|\4\.isSynthetic\|\|!\4\.uuid\|\|(?:\4\.isUnsent\|\|)?\4\.parentToolUseId\)continue;/,
+        replace: (found, listOld, _msgNew, listNew, message) => {
+            const list = listOld || listNew;
+            return found.replace(
                 `||${message}.parentToolUseId)continue;`,
                 () =>
                     `||${message}.parentToolUseId||globalThis.__ccx&&globalThis.__ccx.beforeCompaction&&` +
                     `globalThis.__ccx.beforeCompaction(${list},${message}))continue;`,
-            ),
+            );
+        },
         where: 'replace',
     },
     // --- Working without a Claude.ai or Console account ------------------------------------------
@@ -497,7 +454,9 @@ const PATCHES = [
         // the app renders; no state plumbing through the login component is needed.
         id: 'PATCH-NO-AUTH-LOGIN',
         file: 'webview/index.js',
-        find: /([\w$]+)\("p",\{className:([\w$]+)\.noteBeneathButton,children:"Instructions on how to use API keys or third-party providers\."\}\)/,
+        // 2.1.345 makes the note's children a ternary ("Setup guide" / the instructions), so the
+        // text is matched inside a bounded gap instead of as the whole children value.
+        find: /([\w$]+)\("p",\{className:([\w$]+)\.noteBeneathButton,children:[\s\S]{0,120}?"Instructions on how to use API keys or third-party providers\."\}\)/,
         replace: (found, jsx, cls) =>
             found +
             `,${jsx}("button",{className:${cls}.fullWidthButton,onClick:()=>{` +
@@ -525,11 +484,12 @@ const PATCHES = [
         // interrupted by a prompt it has already answered.
         id: 'PATCH-NO-AUTH-SHOW-LOGIN',
         file: 'webview/index.js',
-        // 2.1.332 gives the method a parameter and a leading statement (the refusal bookkeeping),
-        // both carried through; only the forceLogin assignment is guarded, as before.
-        find: /showLogin\(([\w$]*)\)\{(this\.loginAskedAfterRefusal\.value=[\w$?!.]{1,60},)?this\.forceLogin\.value=!0\}/,
-        replace: (_found, param, refused) =>
-            `showLogin(${param}){${refused || ''}globalThis.__ccxNoAuth||(this.forceLogin.value=!0)}`,
+        // 2.1.332 gives the method a parameter and a leading statement (the refusal bookkeeping);
+        // later releases add more bookkeeping statements, so the leading text is carried through
+        // as an opaque gap and only the forceLogin assignment is guarded.
+        find: /showLogin\(([\w$]*)\)\{([\s\S]{0,300}?)this\.forceLogin\.value=!0\}/,
+        replace: (_found, param, leading) =>
+            `showLogin(${param}){${leading}globalThis.__ccxNoAuth||(this.forceLogin.value=!0)}`,
         where: 'replace',
     },
     // --- The agent map's row: when the subagent was called ---------------------------------------
@@ -576,13 +536,14 @@ const PATCHES = [
     {
         // The root subscribes to the same map signal as the dialog's child list.
         // 2.1.332 appends a trailing `null` to the row's children; the tail is captured and re-emitted.
+        // 2.1.345 makes the meta children a nested expression, so the whole span is captured opaque.
         id: 'PATCH-WEBVIEW-CCX-AGENT-MAP',
         file: 'webview/index.js',
-        find: /function ([\w$]+)\(\{session:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,600}?\.rowMain[\s\S]{0,500}?),([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,children:(\[[\s\S]{0,150}?\.join\(" · "\))\}\)([\s\S]{0,40}?)\]\}\)\}/,
-        replace: (_found, fn, session, click, body, h, styles, meta, tail) =>
+        find: /function ([\w$]+)\(\{session:([\w$]+),onClick:([\w$]+)\}\)\{([\s\S]{0,600}?\.rowMain[\s\S]{0,500}?),(([\w$]+)\("span",\{className:([\w$]+)\.rowMeta,[\s\S]{0,400}?\}\)),?([\s\S]{0,80}?)\]\}\)\}/,
+        replace: (_found, fn, session, click, body, rowMetaSpan, h, styles, tail) =>
             `function ${fn}({session:${session},onClick:${click}}){${session}.agentMapAgents.value;${body},` +
-            `${h}("span",{className:${styles}.rowMeta,children:${meta}}),` +
-            `globalThis.__ccx?.mapProgress(null,${session},${h})${tail}]})}`,
+            `${rowMetaSpan},` +
+            `globalThis.__ccx?.mapProgress(null,${session},${h})${tail ? ',' + tail : ''}]})}`,
         where: 'replace',
     },
     // --- Plugin channels: the session's own `enableChannel` control request ----------------------
@@ -627,7 +588,9 @@ const PATCHES = [
         id: 'PATCH-WEBVIEW-CHANNEL-SPAWN',
         file: 'extension.js',
         optional: true,
-        find: /async spawnClaude\(([\w$]+),([\w$]+),([\s\S]{0,6000}?)canUseTool:([\w$]+),onUserDialog:([\w$]+)/,
+        // 2.1.345 wraps the canUseTool value in a helper call/ternary, so it is captured as an
+        // opaque expression rather than a bare identifier.
+        find: /async spawnClaude\(([\w$]+),([\w$]+),([\s\S]{0,6000}?)canUseTool:([\s\S]{0,300}?),onUserDialog:([\w$]+)/,
         replace: (_found, channel, resume, middle, canUse, dialog) =>
             `async spawnClaude(${channel},${resume},${middle}canUseTool:(()=>{try{` +
             HOST_REQUIRE +
