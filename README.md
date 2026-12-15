@@ -76,6 +76,32 @@ another on DeepSeek, a third on your ChatGPT subscription.
   Groq, Together, Ollama — and the ChatGPT Plus/Pro subscription.
 - **The patch survives Claude Code updates** — see [below](#after-a-claude-code-update).
 
+## Choosing models
+
+**Switch model…** and the composer model button open the active profile's model list. Search by name
+or exact ID. Use the diamond button to pin a model above the rest and the star to set the profile's
+default; click either again to clear it. Pins and defaults persist separately for each profile.
+Changing a default does not change the current model. It applies to new sessions and explicit provider
+switches; a resumed session restores its recorded selection or uses the profile default. Model choice
+is scoped to the provider profile that made it and does not leak from another provider.
+
+The list comes from the provider's model endpoint, with pagination where supported. Profiles routed
+through the bundled adapter load their catalog through that adapter with the same credentials and
+ChatGPT subscription authorization as inference; Codex lists subscription models through the Codex
+endpoint. A profile whose API key is still a placeholder reports that instead of contacting the
+provider. The native subscription uses the CLI's model list. If discovery is unavailable, configured models remain visible
+and **Use exact model ID** allows manual selection. A catalog entry is not a guarantee that the account
+can use that model or that it supports agent tools. Model changes wait for the tab's native confirmation
+and can be made while the tab is running.
+
+Prices appear only when the provider returns them in a recognized currency and token unit. OpenRouter-style
+per-token USD rates (OpenRouter and Kilo) are shown per million tokens; explicit per-million USD rates
+(such as TokenHarbor) are shown as supplied; other gateways must supply currency and units explicitly.
+Providers whose model API does not return prices show models without a price line, not zero or guessed
+values. These are catalog rates, not an account's final bill. ChatGPT subscription model discovery is
+unavailable, so its configured models and manual IDs remain usable. **Refresh catalog** requests a fresh
+list; ordinary opens reuse a short-lived profile-specific cache.
+
 ## Setting up a channel (Telegram as the example)
 
 The channel is owned by the editor window, not by a session: the window runs the plugin, holds the
@@ -129,7 +155,7 @@ Limits: the channel lives while the window is open, and the addressed tab must b
 Voice messages are delivered as notices, not transcribed. Extension commands are handled directly,
 without model participation: `/commands` lists them, `/tabs` lists open tabs with their titles,
 `/tab <number>` selects from the latest list for that chat, `/session` shows the receiving tab, and `/agents` lists active Vannevar-delegated runs belonging to it, including nested runs. It does not enumerate Claude Code's native subagents or runs owned by other tabs.
-Closed or invalid selections are rejected. `/models` lists the native model catalog; `/model <value>`
+Closed or invalid selections are rejected. `/models` lists the provider catalog loaded in the tab (or its configured fallback); `/model <value>`
 and `/effort <level>` use the tab's native setters. `/mode <mode>` accepts `ask` (native `default`),
 `plan`, `acceptEdits`, `auto`, `dontAsk`, or `bypassPermissions`, subject to native availability and
 policy. Modes other than `ask`, `default` and `plan` require explicit confirmation in an IDE modal

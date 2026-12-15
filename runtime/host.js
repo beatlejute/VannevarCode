@@ -3,6 +3,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const os = require('os');
+const http = require('http');
 const net = require('net');
 const path = require('path');
 const { spawn } = require('child_process');
@@ -24,6 +25,25 @@ const ICON_EXTENSIONS = ['png', 'svg'];
 const MAX_ICON_BYTES = 512 * 1024;
 
 const { createProgressBroker } = require(path.join(DIR, 'progress-broker.js'));
+const MODEL_PREFERENCES_FILE = path.join(DIR, 'model-preferences.json');
+function validModelId(id) {
+    return typeof id === 'string' && id.length > 0 && id.length <= 512 && !/[\x00-\x20\x7f]/.test(id);
+}
+let modelPreferenceStore;
+function preferenceStore() {
+    return modelPreferenceStore ||= require('./model-preferences.js').createModelPreferences(MODEL_PREFERENCES_FILE);
+}
+const modelPreferences = {
+    get(profile) {
+        return fs.existsSync(MODEL_PREFERENCES_FILE) ? preferenceStore().get(profile) : { pinned: [], defaultModel: null };
+    },
+    update(profile, action, id) { return preferenceStore().update(profile, action, id); },
+    getSession(sessionId, profile) {
+        return fs.existsSync(MODEL_PREFERENCES_FILE) ? preferenceStore().getSession(sessionId, profile) : null;
+    },
+    setSession(sessionId, profile, model) { return preferenceStore().setSession(sessionId, profile, model); },
+};
+const modelCatalogCache = new Map();
 
 // Several versions linger on disk after an update, so compare version numbers, not names
 function versionOf(dirName) {
@@ -852,10 +872,14 @@ async function ensureProxy(profile) {
     S.proxyStarting = true;
     try {
         const extraEnv = readJson(path.join(DIR, 'proxy.json'))?.env || {};
+        const localNoProxy = '127.0.0.1,localhost';
+        const configuredNoProxy = String(process.env.NO_PROXY || '').split(',').map((v) => v.trim()).filter(Boolean);
+        if (!configuredNoProxy.includes(localNoProxy)) configuredNoProxy.push(localNoProxy);
+        const noProxy = configuredNoProxy.join(',');
         const child = spawn(process.execPath, ['--use-env-proxy', PROXY_SCRIPT, '--port', String(port)], {
             detached: true,
             stdio: 'ignore',
-            env: { ...editorEnv({ ...process.env, ...extraEnv }), ELECTRON_RUN_AS_NODE: '1' },
+            env: { ...editorEnv({ ...process.env, ...extraEnv }), NO_PROXY: noProxy, no_proxy: noProxy, ELECTRON_RUN_AS_NODE: '1' },
         });
         child.unref();
         dlog('proxy spawned', { port, profile });
@@ -1618,6 +1642,18 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         resumeSessionId = undefined;
     }
     const profile = S.pendingProfile || getBinding(resumeSessionId) || loadDefaultProfile();
+    if (!targetsAnthropic(profile, baseEnv)) {
+        const preferenceProfile = profile || 'claude';
+        const preferences = modelPreferences.get(preferenceProfile);
+        const profileModel = profile ? modelOf(profileEnv(profile)) : '';
+        let switching = false;
+        try { switching = resolveLaunch(context, opts)?.applyModelDefault === true; } catch {}
+        const sessionModel = resumeSessionId ? modelPreferences.getSession(resumeSessionId, preferenceProfile) : null;
+        const preferredModel = !switching && validModelId(sessionModel) ? sessionModel
+            : validModelId(preferences.defaultModel) ? preferences.defaultModel
+            : validModelId(profileModel) ? profileModel : undefined;
+        if (preferredModel && opts) opts.model = preferredModel;
+    }
     // Ahead of the early return, because a tab with no profile at all is the plainest way back to
     // Anthropic — and the one that would otherwise keep failing with nothing in the log to explain it.
     if (resumeSessionId) {
@@ -1699,6 +1735,71 @@ function warnSettingsOverride(profile) {
 function panelProfile(panel) {
     const sessionId = S.activeSessionByPanel.get(panel);
     return effectiveProfile(sessionId, panel.webview);
+}
+
+function readLocalCatalog(url, headers) {
+    return new Promise((resolve, reject) => {
+        const req = http.get(url, { headers, timeout: 15000 }, (res) => {
+            let text = '';
+            res.setEncoding('utf8');
+            res.on('data', (chunk) => { if (text.length < 5_000_000) text += chunk; });
+            res.on('end', () => resolve({ status: res.statusCode || 0, text }));
+        });
+        req.on('timeout', () => req.destroy(new Error('timeout')));
+        req.on('error', reject);
+    });
+}
+
+async function localProxyCatalog(profile, env) {
+    const base = env.ANTHROPIC_BASE_URL || '';
+    const upstream = adapterUpstream(base);
+    if (!upstream) return null;
+    if (profile) await ensureProxy(profile);
+    const origin = new URL(base).origin;
+    const headers = { accept: 'application/json' };
+    if (env.ANTHROPIC_AUTH_TOKEN) headers.authorization = `Bearer ${env.ANTHROPIC_AUTH_TOKEN}`;
+    else if (env.ANTHROPIC_API_KEY) headers['x-api-key'] = env.ANTHROPIC_API_KEY;
+    for (let attempt = 0; attempt < 15; attempt++) {
+        let response;
+        try {
+            response = await readLocalCatalog(`${origin}/${encodeURIComponent(upstream)}/models`, headers);
+        } catch {
+            await new Promise((resolve) => setTimeout(resolve, 150));
+            continue;
+        }
+        if (response.status < 200 || response.status >= 300) {
+            return { available: false, models: [], error: `Model discovery failed (HTTP ${response.status}).` };
+        }
+        try {
+            const body = JSON.parse(response.text);
+            if (body && typeof body.available === 'boolean' && Array.isArray(body.models)) return body;
+        } catch {}
+        return { available: false, models: [], error: 'Model discovery failed.' };
+    }
+    return { available: false, models: [], error: 'Model catalog unavailable.' };
+}
+
+function looksLikePlaceholderKey(value) {
+    return typeof value === 'string' && /^(?:sk-)?(?:replace|placeholder|dummy|fake)/i.test(value.trim());
+}
+
+async function catalogFor(profile, refresh = false) {
+    const env = profile ? profileEnv(profile) : currentEnv();
+    const proxyConfig = readJson(path.join(DIR, 'proxy.json')) || {};
+    const key = crypto.createHash('sha256').update(JSON.stringify({ profile, env, proxyConfig })).digest('hex');
+    const cached = modelCatalogCache.get(key);
+    if (!refresh && cached && Date.now() - cached.at < 60000) return cached.promise;
+    const upstreamName = adapterUpstream(env?.ANTHROPIC_BASE_URL || '');
+    const credential = env.ANTHROPIC_AUTH_TOKEN || env.ANTHROPIC_API_KEY || '';
+    if (looksLikePlaceholderKey(credential) && !(upstreamName && proxyConfig.upstreams?.[upstreamName]?.apiKey)) {
+        return { available: false, models: [], error: 'Profile API key is a placeholder. Set a real key in the profile to load models.' };
+    }
+    const promise = upstreamName
+        ? localProxyCatalog(profile, env).then((result) => result || require('./model-catalog.js').discoverModels({ env, proxyConfig }))
+        : require('./model-catalog.js').discoverModels({ env, proxyConfig });
+    modelCatalogCache.set(key, { at: Date.now(), promise });
+    if (modelCatalogCache.size > 32) modelCatalogCache.delete(modelCatalogCache.keys().next().value);
+    return promise;
 }
 
 function modelsOf(name) {
@@ -2324,6 +2425,8 @@ function stateFor(sessionId, webview) {
             };
         })(),
         models: active && active !== 'claude' ? modelsOf(active) : null,
+        modelPreferences: modelPreferences.get(active || 'claude'),
+        sessionModel: sessionId ? modelPreferences.getSession(sessionId, active || 'claude') : null,
         // `now` rather than a per-row Date.now(): every age in the panel is then measured from the
         // same instant, so two rows probed together never read as a minute apart.
         now: Date.now(),
@@ -3142,7 +3245,9 @@ function attachWebview(webview) {
                 }
                 // The launch record is the honest answer to "which tab is this CLI for": the tab
                 // that asked to launch, under the id that launch will report.
-                launchRecords.set(m.channelId, { sessionId, webview, fresh });
+                launchRecords.set(m.channelId, { sessionId, webview, fresh,
+                    applyModelDefault: webview.__ccxApplyModelDefault === true });
+                webview.__ccxApplyModelDefault = false;
             }
             S.pendingProfile = S.profileByWebview.get(webview) || getBinding(resume) || null;
             dlog('launch_claude', { channelId: m.channelId, resume: resume || null, session: sessionId, profile: S.pendingProfile });
@@ -3222,6 +3327,34 @@ function attachWebview(webview) {
             // waiting for the next line of that agent's transcript.
             S.agentRunsStamp = null;
             wakeAgentRuns();
+        } else if (m.type === 'ccx:models') {
+            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            if ((m.profile || null) !== profile) return;
+            catalogFor(profile, m.refresh === true).then((result) => {
+                if ((effectiveProfile(webview.__ccxSessionId, webview) || null) !== profile) return;
+                post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
+                    ...result, preferences: modelPreferences.get(profile || 'claude') });
+            }).catch(() => post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
+                available: false, models: [], error: 'Model catalog unavailable.' }));
+        } else if (m.type === 'ccx:modelSelected') {
+            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            if ((m.profile || null) !== profile) return;
+            const sid = typeof m.sessionId === 'string' && m.sessionId ? m.sessionId : webview.__ccxSessionId;
+            if (!sid) return;
+            try {
+                modelPreferences.setSession(sid, profile || 'claude', m.model);
+                post(webview, { type: 'ccx:state', ...stateFor(webview.__ccxSessionId || sid, webview) });
+            } catch {}
+        } else if (m.type === 'ccx:modelPreference') {
+            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            if ((m.profile || null) !== profile) return;
+            try {
+                const preferences = modelPreferences.update(profile || 'claude', m.action, m.id);
+                post(webview, { type: 'ccx:modelPreferenceResult', profile, preferences });
+                broadcast();
+            } catch {
+                post(webview, { type: 'ccx:modelPreferenceResult', profile, error: 'Could not save model preferences.' });
+            }
         } else if (m.type === 'ccx:cachePill') {
             // Where the page managed to put the declared countdown and what the row actually held.
             // Every class name in the composer carries a per-build hash, so when the pill lands in the
@@ -3249,6 +3382,7 @@ function attachWebview(webview) {
             const name = m.name || null;
             try {
                 S.profileByWebview.set(webview, name);
+                webview.__ccxApplyModelDefault = true;
                 S.pendingProfile = name;
                 if (name) {
                     ensureProxy(name);

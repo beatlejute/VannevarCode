@@ -14,6 +14,43 @@ Claude Code 2.1.312 takes the current hooks: a clean apply against pristine win3
 | `webview/index.css` | 378 KB | UI styles |
 | `resources/audio-capture/*/audio-capture.node` | 498 KB | native module for dictation |
 
+## Provider model selection
+
+The injected page owns the Switch model action and the composer model button. Both open one picker
+which asks the host for the active profile's catalog. `runtime/model-catalog.js` resolves configured
+adapter upstreams, performs authenticated discovery, follows pagination, and normalizes model IDs and
+supported pricing data. Profiles whose base URL points at the bundled adapter query its
+`GET /<upstream>/models` route: the adapter uses the same configured credentials, headers and ChatGPT
+OAuth authorization as inference, asks the provider's models endpoint (Codex with its required
+`client_version` query, keeping visible subscription entries in priority order), and returns the
+normalized catalog. Placeholder API keys are reported without a provider request. The adapter is
+spawned with loopback in `NO_PROXY` so a local upstream is reachable through an environment proxy.
+Credentials never travel to the page. Authenticated fetches reject redirects;
+responses are cached briefly by a digest of profile, environment and adapter configuration. Request
+sequence and profile checks prevent an old response from repainting a different provider's picker.
+The native subscription retains the CLI catalog as its data source, not its old picker UI.
+
+`runtime/model-preferences.js` stores pinned IDs and an optional default in
+`~/.claude/vannevar/model-preferences.json`, keyed by profile, plus explicit session selections under
+a reserved `_sessions` map. Mutations reload the latest state and replace the file atomically. Corrupt
+state can be displayed as empty but is not silently overwritten. The store is loaded lazily, so profiles
+without preferences need no file access beyond existence. Session selections record the profile that
+chose them, so a model selected for one provider cannot become the active model of another provider.
+Launch options always carry the explicit model when one is available: an explicit provider switch uses
+the profile default, an ordinary resume restores that session's recorded selection or the profile
+default, and a profile with no user default falls back to its configured model. This overrides the
+CLI's global selected model setting for the launched session. Launch records distinguish a switch from
+an ordinary resume. Editing the default is not a request to change a running session's model.
+
+The page passes an exact model ID to the session's native `setModel` and requires its confirmation.
+Replaced sessions reject selection; a running session can switch models through the native setter. Pins and defaults use a separate host message and do
+not call the model setter. Discovery failures preserve configured models and manual ID entry; saved
+IDs absent from the current catalog remain visible with an explicit notice. Pricing is displayed only
+with known currency and units: explicit per-million values are used as given, OpenRouter-style
+`prompt`/`completion` per-token values (including gateways such as Kilo) are converted to USD per
+million, and explicit per-million USD fields (including TokenHarbor's `*_usd_per_1m` schema) are read
+directly. Unknown rates are omitted, while explicit zero prices remain visible.
+
 ## Two activation paths
 
 `activate()` (`thr`, line 142918) brings up two independent things:

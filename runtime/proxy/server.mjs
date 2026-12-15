@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
 import { anthropicToOpenAI, openAIToAnthropic, createStreamTranslator, estimateTokens } from './translate.mjs';
@@ -33,6 +34,8 @@ import {
     SKIP_SIGNATURE,
 } from './translate-gemini.mjs';
 import { getAuth } from './auth-chatgpt.mjs';
+
+const catalog = createRequire(import.meta.url)('../model-catalog.js');
 
 const RUNTIME = path.join(os.homedir(), '.claude', 'vannevar');
 const DEFAULT_CONFIG = path.join(RUNTIME, 'proxy.json');
@@ -604,6 +607,56 @@ async function collectResponses(req, res, upstreamResponse, request, reasoning) 
     return sendJson(res, 200, responsesToAnthropic(payload, request.model, toolNamesForResponses(request)));
 }
 
+async function handleModelCatalog(req, res, upstream, name) {
+    const base = String(upstream.baseUrl || '').replace(/\/$/, '');
+    const protocol = upstream.protocol || 'chat';
+    const headers = { accept: 'application/json', ...(upstream.headers || {}) };
+    let url;
+    let kind = 'openai';
+    let openRouter = false;
+    try {
+        if (upstream.auth === 'chatgpt-oauth' || upstream.codexBackend) {
+            const { accessToken, accountId } = await getAuth();
+            url = `${base}/models?client_version=1.0.0`;
+            headers.authorization = `Bearer ${accessToken}`;
+            if (accountId) headers['chatgpt-account-id'] = accountId;
+            headers.originator = 'codex_cli_rs';
+            kind = 'codex';
+        } else {
+            const key = upstreamKey(req, upstream);
+            if (protocol === 'gemini') {
+                url = `${base}/models`;
+                if (key) headers['x-goog-api-key'] = key;
+                kind = 'gemini';
+            } else if (protocol === 'anthropic') {
+                const root = new URL(base);
+                const pathname = root.pathname.replace(/\/$/, '');
+                root.pathname = pathname + (/\/v1$/.test(pathname) ? '/models' : '/v1/models');
+                url = root.href;
+                if (key) headers.authorization = `Bearer ${key}`;
+                headers['anthropic-version'] = '2023-06-01';
+                kind = 'anthropic';
+            } else {
+                url = `${base}/models`;
+                if (key) headers.authorization = `Bearer ${key}`;
+                try { openRouter = new URL(base).hostname === 'openrouter.ai'; } catch {}
+                kind = 'openai';
+            }
+        }
+        const response = await fetch(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(10000) });
+        if (!response.ok) {
+            log('model discovery failed', { upstream: name, status: response.status });
+            return sendJson(res, 200, { available: false, models: [], error: `Model discovery failed (HTTP ${response.status}).` });
+        }
+        const body = await response.json();
+        const models = catalog.normalizeCatalogResponse(kind, body, { openRouter });
+        return sendJson(res, 200, { available: true, models });
+    } catch (e) {
+        log('model discovery failed', { upstream: name, error: String(e?.message || 'failed').slice(0, 120) });
+        return sendJson(res, 200, { available: false, models: [], error: 'Model discovery failed.' });
+    }
+}
+
 function createServer(config) {
     const rulesFor = createModelRulesLoader(config);
     // One store for the process: the keys are call_ids, which are unique across upstreams anyway
@@ -615,6 +668,11 @@ function createServer(config) {
         const segments = url.pathname.split('/').filter(Boolean);
 
         if (url.pathname === '/health') return sendJson(res, 200, { ok: true, upstreams: Object.keys(config.upstreams) });
+        if (req.method === 'GET' && segments.length === 2 && segments[1] === 'models') {
+            const catalogUpstream = config.upstreams[segments[0]];
+            if (!catalogUpstream) return sendError(res, 404, `unknown upstream "${segments[0]}"`, 'invalid_request_error');
+            return handleModelCatalog(req, res, catalogUpstream, segments[0]);
+        }
         if (req.method !== 'POST') return sendError(res, 404, `not found: ${req.method} ${url.pathname}`);
 
         const name = segments[0] && !segments[0].startsWith('v1') ? segments[0] : 'openai';

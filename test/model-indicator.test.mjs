@@ -194,13 +194,19 @@ const CODEX_MODELS = { opus: 'gpt-6.1-sol', sonnet: 'gpt-6-luna', haiku: 'gpt-6-
     assert.equal(page.modelLabel('GLM-5.3-Flash[1m]'), 'gpt-6-luna');
     assert.equal(page.modelRow().trailingComponent.props.children, 'gpt-6-luna');
     assert.equal(page.modelRow().trailingComponent.props.className, 'stock-model');
-    assert.equal(page.modelHandler(), page.originalHandler, 'the model picker handler must stay unchanged');
+    assert.notEqual(page.modelHandler(), page.originalHandler, 'Switch model must open the provider catalog');
     session.modelSelection.value = 'fable';
     assert.equal(page.modelLabel('GLM-5.3-Flash[1m]'), 'gpt-6.1-sol');
     page.pushState({ active: 'glm', models: GLM_MODELS });
     assert.equal(page.modelLabel('gpt-6.1-sol'), 'glm-5.3[1m]');
     session.modelSelection.value = 'custom-model';
+    page.pushState({ active: 'glm', models: GLM_MODELS, sessionModel: 'custom-model' });
     assert.equal(page.modelLabel('old-model'), 'custom-model');
+    session.modelSelection.value = 'foreign-model';
+    page.pushState({ active: 'glm', models: GLM_MODELS, sessionModel: null, modelPreferences: { pinned: [], defaultModel: 'glm-default' } });
+    assert.equal(page.modelLabel('Other model'), 'glm-default');
+    page.pushState({ active: 'glm', models: GLM_MODELS, sessionModel: null, modelPreferences: { pinned: [], defaultModel: null } });
+    assert.equal(page.modelLabel('deepseek-v4.1-flash'), GLM_MODELS.opus);
     page.pushState({ active: 'claude', models: null });
     assert.equal(page.modelLabel('Claude Opus'), 'Claude Opus');
 }
@@ -216,18 +222,22 @@ const CODEX_MODELS = { opus: 'gpt-6.1-sol', sonnet: 'gpt-6-luna', haiku: 'gpt-6-
     const deepseek = { opus: 'deepseek-flash[1m]', sonnet: 'deepseek-flash[1m]', haiku: 'deepseek-flash', fable: 'deepseek-flash[1m]' };
     page.pushState({ active: 'deepseek', models: deepseek });
     for (const [s, props] of [['s', 'pill'], ['$', 'H0']]) {
-        const code = `function render(${s},ownRow){let stale="gpt-6.1-sol[1m]",effort="Extra high",menu={isOpen:false};let ${props}={label:stale,effort:effort,isOpen:menu.isOpen,onToggle:()=>{${s}.logEvent("model_pill_clicked",{})}};return ownRow?{...${props},ownRow:true}:${props}}`;
+        const code = `function render(${s},ownRow){let stale="gpt-6.1-sol[1m]",effort="Extra high",menu={isOpen:false};let ${props}={label:stale,address:false,effort:effort,ultracode:false,...{fastMode:false,...drawn({label:stale,effort:effort})},isOpen:menu.isOpen,onToggle:()=>{${s}.logEvent("model_pill_clicked",{})}};return ownRow?{...${props},ownRow:true}:${props}}`;
+        const drawn = ({ label, effort }) => ({ label, effort });
         const matches = [...code.matchAll(new RegExp(patch.find.source, 'g'))];
         assert.equal(matches.length, 1, 'one shared props object covers both badge placements');
         const patched = code.replace(patch.find, patch.replace);
         assert.notEqual(patched, code);
-        const stockRender = vm.runInNewContext(patched + ';render');
+        const stockRender = vm.runInNewContext(patched + ';render', { drawn });
         assert.equal(stockRender(session, false).label, 'gpt-6.1-sol[1m]', 'without the runtime the stock label remains available');
-        const render = vm.runInNewContext(patched + ';render', { __ccx: { modelLabel: (stock, currentSession) => {
+        let catalogOpens = 0;
+        const render = vm.runInNewContext(patched + ';render', { drawn, __ccx: { openModelPicker: () => { catalogOpens++; }, modelLabel: (stock, currentSession) => {
             assert.equal(currentSession, session, 'the composer passes its own session');
             return page.modelLabel(stock);
         } } });
         for (const ownRow of [false, true]) {
+            render(session, ownRow).onToggle();
+            assert.equal(catalogOpens, ownRow ? 2 : 1, 'both composer placements open the provider catalog');
             assert.equal(render(session, ownRow).label, 'deepseek-flash[1m]');
             assert.equal(render(session, ownRow).effort, 'Extra high');
             session.modelSelection.value = 'haiku';
@@ -239,6 +249,11 @@ const CODEX_MODELS = { opus: 'gpt-6.1-sol', sonnet: 'gpt-6-luna', haiku: 'gpt-6-
             session.modelSelection.value = 'fable';
             page.pushState({ active: 'deepseek', models: deepseek });
         }
+        let nativeLogs = 0;
+        session.logEvent = () => { nativeLogs++; };
+        const nativeRender = vm.runInNewContext(patched + ';render', { drawn, __ccx: { openModelPicker: () => false, modelLabel: () => 'ignored' } });
+        nativeRender(session, false).onToggle();
+        assert.equal(nativeLogs, 1, 'the native picker keeps its stock toggle when the catalog picker declines');
         assert.equal(code.replace(patch.find, patch.replace).replace(patch.find, patch.replace), patched, 'the patch must not wrap twice');
     }
 }

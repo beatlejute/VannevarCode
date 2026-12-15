@@ -203,8 +203,8 @@ const PATCHES = [
         where: 'replace',
     },
     {
-        // Both footer placements share these props. Resolve only the label; the native picker,
-        // effort indicator and layout keep their original values and handlers.
+        // Both footer placements share these props. Resolve the provider label and open its catalog;
+        // without the injected runtime, the native picker remains the fallback.
         id: 'PATCH-WEBVIEW-MODEL-PILL',
         file: 'webview/index.js',
         // 2.1.312 inserts `ultracode:<local>` between effort and isOpen; 2.1.332 adds a `...{}`
@@ -215,7 +215,8 @@ const PATCHES = [
         // 2.1.345 inserts an `address:` prop between label and effort, so that gap is bridged too.
         find: /(?:let )?([\w$]+)=\{label:([\w$]+),[\s\S]{0,200}?effort:([\w$]+),[\s\S]{0,400}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
         replace: (found, _props, label, _effort, _menu, session) =>
-            found.replace(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`),
+            found.replaceAll(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`)
+                .replace('onToggle:()=>{', 'onToggle:()=>{if(globalThis.__ccx&&globalThis.__ccx.openModelPicker&&globalThis.__ccx.openModelPicker()!==false)return;'),
         where: 'replace',
     },
     {

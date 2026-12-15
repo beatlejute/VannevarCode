@@ -27,10 +27,14 @@
         window.acquireVsCodeApi = function () { return proxy; };
     }
 
-    var state = { profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {} };
+    var state = { profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {}, sessionModel: null };
     var icons = {};
     var fallback = null;
     var registry = null;
+    var modelRequestSeq = 0;
+    var modelCatalog = null;
+    var modelPickerRender = null;
+    var modelPickerCleanup = null;
     var ctx = null;
     // The session object (messages, busy, lastServedModel, send) — a different class from the context
     // object, and not reachable from it, so injection point #4 hands it over separately. Re-set on
@@ -154,13 +158,21 @@
         var key = typeof selected === 'string' ? selected.toLowerCase().replace(/\[1m\]$/i, '') : 'opus';
         if (key === 'default' || key === 'auto') key = 'opus';
         if (state.models[key]) return state.models[key];
-        // An explicit model need not belong to the profile's four family aliases.
-        if (selected && !/^claude-/i.test(selected)) return selected;
-        return state.models.opus || undefined;
+        if (selected) {
+            var configured = Object.keys(state.models).some(function (k) { return state.models[k] === selected; });
+            if (configured || selected === state.sessionModel) return selected;
+        }
+        return (state.modelPreferences && state.modelPreferences.defaultModel) || state.models.opus || undefined;
+    }
+
+    var nativeModelHandler = null;
+    function modelAction() {
+        if (state.models) return openModelPicker();
+        return typeof nativeModelHandler === 'function' ? nativeModelHandler.apply(this, arguments) : undefined;
     }
 
     function syncModelAction() {
-        if (!registry || !registry.sections || !jsx || !state.models) return;
+        if (!registry || !registry.sections || !jsx) return;
         var rows = registry.sections.get('Model') || [];
         var row = rows.find(function (r) { return r.id === 'model'; });
         var handler = registry.commandActions && registry.commandActions.get('model');
@@ -168,9 +180,9 @@
         var label = modelLabel(undefined, sessionObj);
         var props = row.trailingComponent && row.trailingComponent.props;
         var updated = Object.assign({}, row, {
-            trailingComponent: label ? jsx('span', Object.assign({}, props || {}, { children: label })) : undefined,
+            trailingComponent: state.models ? (label ? jsx('span', Object.assign({}, props || {}, { children: label })) : undefined) : row.trailingComponent,
         });
-        registry.registerAction(updated, 'Model', handler);
+        registry.registerAction(updated, 'Model', modelAction);
     }
 
     function syncAction() {
@@ -622,9 +634,179 @@
     }
 
     function closePicker() {
+        if (modelPickerCleanup) { modelPickerCleanup(); modelPickerCleanup = null; }
+        modelPickerRender = null;
         if (overlay) overlay.remove();
         overlay = null;
         overlayKind = null;
+    }
+
+    function nativeModelRows() {
+        var s = sessionObj;
+        return s && s.claudeConfig && s.claudeConfig.value && s.claudeConfig.value.models || [];
+    }
+
+    function availableModelRows() {
+        var rows = modelCatalog && modelCatalog.profile === state.active && modelCatalog.available
+            ? modelCatalog.models : [];
+        var merged = rows.map(function (m) { return { value: m.id, displayName: m.name || m.id }; });
+        if (!rows.length) {
+            if (!state.models) return nativeModelRows();
+            Object.keys(state.models).forEach(function (key) {
+                var id = state.models[key];
+                if (id && !merged.some(function (m) { return m.value === id; })) merged.push({ value: id, displayName: id });
+            });
+        }
+        return merged;
+    }
+
+    async function selectProviderModel(id, expectedSession, expectedProfile) {
+        var s = sessionObj;
+        if (!s || s !== expectedSession || state.active !== expectedProfile) throw new Error('The receiving session changed.');
+        if (!id || /[\x00-\x20\x7f]/.test(id) || id.length > 512) throw new Error('Enter a valid model ID.');
+        if (typeof s.setModel !== 'function') throw new Error('Model selection is unavailable.');
+        var row = nativeModelRows().find(function (m) { return m.value === id; }) || { value: id, displayName: id };
+        if (await s.setModel(row) !== true) throw new Error('Model change was not confirmed.');
+        if (sessionObj !== s || state.active !== expectedProfile) throw new Error('The receiving session changed.');
+    }
+
+    function modelPriceText(pricing) {
+        if (!pricing || !pricing.currency || !pricing.unit) return '';
+        var parts = [];
+        [['input', 'in'], ['output', 'out'], ['cacheRead', 'cache read'], ['cacheWrite', 'cache write']].forEach(function (pair) {
+            var value = pricing[pair[0]];
+            if (typeof value === 'number' && isFinite(value) && value >= 0) parts.push(pair[1] + ' ' + value.toLocaleString(undefined, { maximumSignificantDigits: 6 }));
+        });
+        return parts.length ? pricing.currency + ' / ' + pricing.unit + ': ' + parts.join(' · ') : '';
+    }
+
+    function openModelPicker() {
+        if (!state.models) return false;
+        closePicker();
+        var modelPickerProfile = state.active;
+        var modelPickerSession = sessionObj;
+        var pickerSessionId = state.sessionId;
+        function isCurrent() { return state.active === modelPickerProfile && sessionObj === modelPickerSession && state.sessionId === pickerSessionId && modelPickerRender === paint; }
+        var requestId = ++modelRequestSeq;
+        var previousFocus = document.activeElement;
+        overlayKind = 'models';
+        overlay = document.createElement('div');
+        overlay.className = 'ccx-overlay';
+        overlay.onclick = function (e) { if (e.target === overlay) closePicker(); };
+        var box = document.createElement('div');
+        box.className = 'ccx-box ccx-model-box';
+        box.setAttribute('role', 'dialog');
+        box.setAttribute('aria-label', 'Switch model');
+        var title = document.createElement('div');
+        title.className = 'ccx-title';
+        title.textContent = 'Switch model — ' + (state.active || 'subscription');
+        box.appendChild(title);
+        var search = document.createElement('input');
+        search.className = 'ccx-model-search';
+        search.placeholder = 'Search models or enter an exact model ID';
+        search.setAttribute('aria-label', search.placeholder);
+        box.appendChild(search);
+        var status = document.createElement('div');
+        status.className = 'ccx-hint';
+        box.appendChild(status);
+        var list = document.createElement('div');
+        list.className = 'ccx-prov-list';
+        box.appendChild(list);
+        var manual = document.createElement('button');
+        manual.className = 'ccx-model-manual';
+        manual.textContent = 'Use exact model ID';
+        box.appendChild(manual);
+        var refresh = document.createElement('button');
+        refresh.textContent = 'Refresh catalog';
+        refresh.onclick = function () {
+            requestId = ++modelRequestSeq;
+            status.textContent = 'Loading model catalog…';
+            send({ type: 'ccx:models', profile: modelPickerProfile, requestId: requestId, refresh: true });
+        };
+        box.appendChild(refresh);
+        var pending = false;
+        async function choose(id) {
+            if (pending || !isCurrent()) return;
+            pending = true;
+            try {
+                await selectProviderModel(id, modelPickerSession, modelPickerProfile);
+                if (!isCurrent()) return;
+                send({ type: 'ccx:modelSelected', profile: modelPickerProfile,
+                    sessionId: sessionByChannel[activeChannelId] || state.sessionId || null, model: id });
+                state.sessionModel = id;
+                closePicker();
+                syncAction();
+            } catch (e) { status.textContent = e.message; }
+            finally { pending = false; }
+        }
+        function preference(action, id) {
+            if (!isCurrent()) return;
+            send({ type: 'ccx:modelPreference', profile: modelPickerProfile, action: action, id: id });
+        }
+        function paint() {
+            if (!isCurrent()) { closePicker(); return; }
+            list.replaceChildren();
+            var preferences = state.modelPreferences || { pinned: [], defaultModel: null };
+            var pinned = preferences.pinned || [];
+            var catalog = modelCatalog && modelCatalog.profile === state.active ? modelCatalog : null;
+            var rows = catalog && catalog.available ? catalog.models.slice() : availableModelRows().map(function (m) { return { id: m.value, name: m.displayName || m.value }; });
+            var seen = new Set(rows.map(function (m) { return m.id; }));
+            pinned.concat(preferences.defaultModel ? [preferences.defaultModel] : []).forEach(function (id) {
+                if (!seen.has(id)) { rows.push({ id: id, name: id, savedOnly: true }); seen.add(id); }
+            });
+            rows.sort(function (a, b) { return Number(pinned.indexOf(b.id) >= 0) - Number(pinned.indexOf(a.id) >= 0) || String(a.name).localeCompare(String(b.name)); });
+            var needle = search.value.trim().toLowerCase();
+            rows = rows.filter(function (m) { return (m.id + ' ' + m.name).toLowerCase().indexOf(needle) >= 0; });
+            rows.forEach(function (m) {
+                var row = document.createElement('div');
+                row.className = 'ccx-row';
+                var choice = document.createElement('button');
+                choice.className = 'ccx-model-choice';
+                choice.dataset.modelId = m.id;
+                choice.textContent = m.name || m.id;
+                choice.title = m.id;
+                choice.onclick = function () { return choose(m.id); };
+                row.appendChild(choice);
+                var details = document.createElement('span');
+                details.className = 'ccx-model-details';
+                var current = sessionObj && sessionObj.modelSelection && sessionObj.modelSelection.value;
+                var price = modelPriceText(m.pricing);
+                details.textContent = m.id + (current === m.id ? ' · Current' : '') +
+                    (preferences.defaultModel === m.id ? ' · Default' : '') +
+                    (m.savedOnly ? ' · Not in catalog' : '') + (price ? '\n' + price : '');
+                row.appendChild(details);
+                var pin = document.createElement('button');
+                var isPinned = pinned.indexOf(m.id) >= 0;
+                pin.textContent = isPinned ? '◆' : '◇';
+                pin.title = (isPinned ? 'Unpin ' : 'Pin ') + m.id;
+                pin.setAttribute('aria-label', pin.title);
+                pin.onclick = function () { preference(isPinned ? 'unpin' : 'pin', m.id); };
+                row.appendChild(pin);
+                var star = document.createElement('button');
+                var isDefault = preferences.defaultModel === m.id;
+                star.textContent = isDefault ? '★' : '☆';
+                star.title = isDefault ? 'Clear default model' : 'Set ' + m.id + ' as default';
+                star.setAttribute('aria-label', star.title);
+                star.onclick = function () { preference('default', isDefault ? null : m.id); };
+                row.appendChild(star);
+                list.appendChild(row);
+            });
+            status.textContent = catalog
+                ? (catalog.available ? rows.length + ' models · Catalog listing does not guarantee access or agent compatibility.' : (catalog.error || 'Catalog unavailable.') + ' You can enter an exact model ID.')
+                : 'Loading model catalog…';
+        }
+        modelPickerRender = paint;
+        search.oninput = paint;
+        search.onkeydown = function (e) { if (e.key === 'Enter' && search.value.trim()) { e.preventDefault(); choose(search.value.trim()); } };
+        manual.onclick = function () { return choose(search.value.trim()); };
+        var onKey = function (e) { if (e.key === 'Escape') { e.preventDefault(); closePicker(); } };
+        window.addEventListener('keydown', onKey, true);
+        modelPickerCleanup = function () { window.removeEventListener('keydown', onKey, true); if (previousFocus && previousFocus.focus) previousFocus.focus(); };
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+        paint();
+        search.focus();
+        send({ type: 'ccx:models', profile: modelPickerProfile, requestId: requestId });
     }
 
     function openPicker() {
@@ -707,7 +889,7 @@
             var s = activeSession();
             if (!s || (sessionByChannel[activeChannelId] || state.sessionId) !== d.sessionId) throw new Error('The receiving session changed.');
             var value = d.value;
-            var models = s.claudeConfig && s.claudeConfig.value && s.claudeConfig.value.models || [];
+            var models = availableModelRows();
             if (d.command === 'session') {
                 result = 'Provider: ' + (state.active || 'default') + '\nModel: ' + (s.modelSelection && s.modelSelection.value || 'default')
                     + '\nEffort: ' + (s.effortLevel && s.effortLevel.value || 'default') + '\nPermission mode: ' + (s.permissionMode && s.permissionMode.value || 'default');
@@ -821,6 +1003,20 @@
             return;
         }
 
+        if (d.type === 'ccx:modelsResult') {
+            if (d.requestId !== modelRequestSeq || (d.profile || null) !== state.active) return;
+            modelCatalog = { profile: state.active, models: Array.isArray(d.models) ? d.models : [], available: d.available === true, error: d.error };
+            if (d.preferences) state.modelPreferences = d.preferences;
+            if (modelPickerRender) modelPickerRender();
+            return;
+        }
+        if (d.type === 'ccx:modelPreferenceResult') {
+            if ((d.profile || null) !== state.active) return;
+            if (d.error) toast(d.error);
+            else if (d.preferences) state.modelPreferences = d.preferences;
+            if (modelPickerRender) modelPickerRender();
+            return;
+        }
         if (d.type === 'ccx:state') {
             var previousSessionId = state.sessionId;
             state = {
@@ -828,6 +1024,8 @@
                 active: d.active || null,
                 defaultProfile: d.defaultProfile || null,
                 models: d.models || null,
+                modelPreferences: d.modelPreferences || { pinned: [], defaultModel: null },
+                sessionModel: d.sessionModel || null,
                 bindings: d.bindings || {},
                 // The host stamps every state push, so the ages in the panel are all measured from
                 // one instant instead of from whenever each row happened to be drawn.
@@ -864,6 +1062,7 @@
             }
             syncAction();
             syncChip();
+            if (modelPickerRender) modelPickerRender();
             renderRootProgress();
             // Every push re-answers both questions: whether the profile the tab is on has moved under it
             // (a switch to hold the model indicator for), and whether the held indicator has been earned
@@ -5790,6 +5989,7 @@
 
     window.__ccx = {
         modelLabel: modelLabel,
+        openModelPicker: openModelPicker,
         onRegistry: function (host, jsxFactory, session) {
             // The session is refreshed even when the rest is already wired: this hook fires on every
             // re-registration, and only the first one gets past the guard below. A refresh that swaps
@@ -5810,6 +6010,16 @@
             ctx = host;
             registry = host.commandRegistry;
             jsx = jsxFactory;
+            nativeModelHandler = registry.commandActions && registry.commandActions.get('model') || null;
+            // Native reactions register the action again after this hook returns.
+            var register = registry.registerAction.bind(registry);
+            registry.registerAction = function (row, section, action) {
+                if (row && row.id === 'model') {
+                    if (typeof action === 'function' && action !== modelAction && action !== openModelPicker) nativeModelHandler = action;
+                    action = modelAction;
+                }
+                return register(row, section, action);
+            };
             syncAction();
             syncChip();
         },
@@ -5831,6 +6041,9 @@
         '.ccx-overlay{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35)}',
         '.ccx-box{min-width:280px;max-width:80vw;max-height:70vh;overflow:auto;padding:6px;border-radius:6px;font:13px var(--vscode-font-family);color:var(--vscode-foreground);background:var(--vscode-editorWidget-background);border:1px solid var(--vscode-widget-border, var(--vscode-focusBorder));box-shadow:0 4px 16px rgba(0,0,0,.4)}',
         '.ccx-title{padding:6px 10px;opacity:.7;font-size:11px;text-transform:uppercase}',
+        '.ccx-model-box{width:760px}.ccx-model-search{box-sizing:border-box;width:100%;padding:8px;margin-bottom:8px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent)}',
+        '.ccx-model-box button{cursor:pointer;color:var(--vscode-foreground);background:transparent;border:1px solid var(--vscode-widget-border,transparent);border-radius:4px;padding:4px 8px}.ccx-model-box button:focus-visible{outline:1px solid var(--vscode-focusBorder)}',
+        '.ccx-model-box .ccx-row{align-items:center}.ccx-model-choice{min-width:110px;max-width:35%;overflow-wrap:anywhere;text-align:left}.ccx-model-details{flex:1;min-width:0;white-space:pre-line;overflow-wrap:anywhere;font-size:11px;opacity:.75}',
         '.ccx-hint{padding:0 10px 6px;opacity:.55;font-size:11px}',
         '.ccx-row{display:flex;gap:8px;align-items:baseline;padding:6px 10px;border-radius:4px;cursor:pointer}',
         '.ccx-row:hover{background:var(--vscode-list-hoverBackground)}',
