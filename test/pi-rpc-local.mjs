@@ -136,7 +136,7 @@ try {
         if(mode==='slash') await authorize('[Pi command] /demo value');
         expansionSeen=false;
         const proc=spawn(process.argv[2],['--bare','--no-session-persistence','--strict-mcp-config','--permission-mode',['degraded','slash'].includes(mode)?'default':mode,
-            '--output-format','json','--tools','Read,Write,Edit','-p',mode==='degraded'?'degraded-probe':mode==='slash'?'[Pi command] /demo value':'Edit probe.txt'],{cwd:dir,env,timeout:30000});
+            '--output-format','json','--tools','Read,Write,Edit','--allowedTools','Read','-p',mode==='degraded'?'degraded-probe':mode==='slash'?'[Pi command] /demo value':'Edit probe.txt'],{cwd:dir,env,timeout:30000});
         proc.stdin.end();let out='',err='';proc.stdout.on('data',b=>out+=b);proc.stderr.on('data',b=>err+=b);
         const [code]=await once(proc,'close');
         console.log({mode,code,calls,offered,written:readFileSync(join(dir,'probe.txt'),'utf8')==='after',error:err.slice(0,150)});

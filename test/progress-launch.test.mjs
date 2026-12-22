@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync, cpSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
@@ -11,7 +11,7 @@ import { ProgressClient } from '../runtime/mcp/progress-client.mjs';
 const require = createRequire(import.meta.url);
 const Module = require('node:module');
 const os = require('node:os');
-const home = mkdtempSync(path.join(tmpdir(), 'vannevar-progress-launch-'));
+const home = realpathSync(mkdtempSync(path.join(tmpdir(), 'vannevar-progress-launch-')));
 const runtime = path.join(home, '.claude', 'vannevar');
 mkdirSync(runtime, { recursive: true });
 cpSync(new URL('../runtime/host.js', import.meta.url), path.join(runtime, 'host.cjs'));
