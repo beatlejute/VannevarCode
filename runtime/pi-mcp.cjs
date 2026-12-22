@@ -11,10 +11,13 @@ function read(file) {
 }
 function projectAllowed(agent,cwd) {
     if (!cwd) return false;
+    const canonical=value=>{try {return fs.realpathSync(value);} catch {return path.resolve(value);}};
+    const same=(a,b)=>process.platform==='win32' ? path.relative(a,b)==='' : a===b;
     const trust = read(path.join(agent,'trust.json'));
-    for (let dir=fs.realpathSync(cwd);;dir=path.dirname(dir)) {
-        const key=Object.keys(trust).find(k=>path.isAbsolute(k) && path.relative(dir,k)==='' && typeof trust[k]==='boolean');
-        if (key) return trust[key];
+    const keys=Object.keys(trust).filter(k=>path.isAbsolute(k) && typeof trust[k]==='boolean').map(k=>[k,canonical(k)]);
+    for (let dir=canonical(cwd);;dir=path.dirname(dir)) {
+        const entry=keys.find(([,key])=>same(dir,key));
+        if (entry) return trust[entry[0]];
         if (dir===path.dirname(dir)) break;
     }
     return read(path.join(agent,'settings.json')).defaultProjectTrust==='always';
