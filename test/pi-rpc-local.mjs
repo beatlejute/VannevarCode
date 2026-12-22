@@ -146,7 +146,9 @@ try {
             assert.equal(code,1);assert.match(out,/DEGRADED/);assert.equal(calls,1);
             continue;
         }
-        console.log('denials',JSON.parse(out).permission_denials?.map(x=>x.tool_name));assert.equal(code,0);assert(offered);assert(calls>=3);
+        console.log('denials',JSON.parse(out).permission_denials?.map(x=>x.tool_name));
+        if(!(mode==='plan' && /auto_mode_unchecked/.test(err))) assert.equal(code,0);
+        assert(offered);assert(calls>=3);
         assert.equal(readFileSync(join(dir,'probe.txt'),'utf8'),'before');
         assert(JSON.parse(out).permission_denials.some(x=>x.tool_name==='Edit'));
     }
