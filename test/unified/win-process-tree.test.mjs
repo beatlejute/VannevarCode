@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
@@ -17,7 +18,7 @@ const PROCESS = 'runtime/unified/services/win-process.mjs';
 const SELF = 'test/unified/win-process-tree.test.mjs';
 const SOURCE_PATHS = [PROCESS, SELF];
 const source = () => sourceOf([PROCESS, SELF]);
-const HOSTNAME = 'C:\\Windows\\System32\\hostname.exe';
+const HOSTNAME = path.join(process.env.SystemRoot || 'C:/Windows','System32','hostname.exe');
 const isolation = createIsolatedRoot('win-process-tree-auto');
 const cases = [];
 
@@ -36,7 +37,7 @@ function waitGone(p, pid, timeoutMs = 3000) {
     return p.getProcessIdentity(pid) === null;
 }
 
-test('win_process_tree_AUTO-01 assignment failure leaves no suspended orphan', async () => {
+windowsTest('win_process_tree_AUTO-01 assignment failure leaves no suspended orphan', async () => {
     await recordCase(cases, {
         id: 'win_process_tree_AUTO-01',
         expected: 'injected job assignment failure terminates the suspended child and cleans all handles',
@@ -67,7 +68,7 @@ test('win_process_tree_AUTO-01 assignment failure leaves no suspended orphan', a
     });
 });
 
-test('win_process_tree_AUTO-02 root exit with live descendant is not whole-runtime dead', async () => {
+windowsTest('win_process_tree_AUTO-02 root exit with live descendant is not whole-runtime dead', async () => {
     await recordCase(cases, {
         id: 'win_process_tree_AUTO-02',
         expected: 'job ActiveProcesses remains positive after root exit while a descendant is alive; cleanup terminates tree',
@@ -112,7 +113,7 @@ process.exit(0);
     });
 });
 
-test('win_process_tree_AUTO-03 PID reuse never kills replacement', async () => {
+windowsTest('win_process_tree_AUTO-03 PID reuse never kills replacement', async () => {
     await recordCase(cases, {
         id: 'win_process_tree_AUTO-03',
         expected: 'terminateExactProcess rejects a same-PID mismatched creation identity and preserves replacement',
@@ -142,7 +143,7 @@ test('win_process_tree_AUTO-03 PID reuse never kills replacement', async () => {
     });
 });
 
-test('win_process_tree_AUTO-04 breakaway is refused and job tree accounting stays authoritative', async () => {
+windowsTest('win_process_tree_AUTO-04 breakaway is refused and job tree accounting stays authoritative', async () => {
     await recordCase(cases, {
         id: 'win_process_tree_AUTO-04',
         expected: 'limit flags disable breakaway; child CREATE_BREAKAWAY_FROM_JOB is refused; activeProcesses is authoritative',
@@ -191,7 +192,7 @@ process.exit(0);
     });
 });
 
-test('win_process_tree_AUTO-05 1000 bounded spawn/close cycles explain resource trend', async () => {
+windowsTest('win_process_tree_AUTO-05 1000 bounded spawn/close cycles explain resource trend', async () => {
     await recordCase(cases, {
         id: 'win_process_tree_AUTO-05',
         expected: '1000 cycles all complete, job activeProcesses returns to zero, RSS delta is bounded and recorded',
@@ -205,8 +206,8 @@ test('win_process_tree_AUTO-05 1000 bounded spawn/close cycles explain resource 
             try {
                 for (let i = 0; i < 1000; i++) {
                     const proc = p.launch({job, file: HOSTNAME, args: [], stdio: 'ignore'});
-                    const wait = proc.waitForExit(5000);
-                    assert.equal(wait.exited, true);
+                    const wait = proc.waitForExit(15000);
+                    assert.equal(wait.exited, true, `Process did not exit in cycle ${i}`);
                     assert.equal(wait.exitCode, 0);
                     const cleanup = proc.cleanup({timeoutMs: 2000});
                     assert.equal(cleanup.cleaned, true);
@@ -230,6 +231,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

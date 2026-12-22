@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
@@ -62,7 +63,7 @@ function slotCount(rootDir) {
     return existsSync(slots) ? readdirSync(slots).filter((n) => n.endsWith('.lease')).length : 0;
 }
 
-test('win_provider_root_AUTO-01 unpublished initializer uses CREATE_NEW and published slots use OPEN_EXISTING', async () => {
+windowsTest('win_provider_root_AUTO-01 unpublished initializer uses CREATE_NEW and published slots use OPEN_EXISTING', async () => {
     await recordCase(cases, {
         id: 'win_provider_root_AUTO-01',
         expected: 'pre-existing unpublished staging without manifest is refused; missing published slot is never recreated',
@@ -94,7 +95,7 @@ test('win_provider_root_AUTO-01 unpublished initializer uses CREATE_NEW and publ
     });
 });
 
-test('win_provider_root_AUTO-02 crash between initializing/root/ready publications keeps rootId and cap8', async () => {
+windowsTest('win_provider_root_AUTO-02 crash between initializing/root/ready publications keeps rootId and cap8', async () => {
     await recordCase(cases, {
         id: 'win_provider_root_AUTO-02',
         expected: 'recovery preserves rootId and full 8-lease capacity with no slot recreation',
@@ -133,7 +134,7 @@ test('win_provider_root_AUTO-02 crash between initializing/root/ready publicatio
     });
 });
 
-test('win_provider_root_AUTO-03 missing/replaced/corrupt/unknown inputs give unavailable without new capacity', async () => {
+windowsTest('win_provider_root_AUTO-03 missing/replaced/corrupt/unknown inputs give unavailable without new capacity', async () => {
     await recordCase(cases, {
         id: 'win_provider_root_AUTO-03',
         expected: 'all guard/root/locator/lease faults return unavailable and create no replacement capacity',
@@ -176,7 +177,7 @@ test('win_provider_root_AUTO-03 missing/replaced/corrupt/unknown inputs give una
     });
 });
 
-test('win_provider_root_AUTO-04 self-contained claim survives owner GC and recovery registration', async () => {
+windowsTest('win_provider_root_AUTO-04 self-contained claim survives owner GC and recovery registration', async () => {
     await recordCase(cases, {
         id: 'win_provider_root_AUTO-04',
         expected: 'claim carries original owner identity independently of owner row; old owner GC does not break recovery',
@@ -225,7 +226,7 @@ test('win_provider_root_AUTO-04 self-contained claim survives owner GC and recov
     });
 });
 
-test('win_provider_root_AUTO-05 ACL is not cryptographic isolation; bindings separate same-user roots', async () => {
+windowsTest('win_provider_root_AUTO-05 ACL is not cryptographic isolation; bindings separate same-user roots', async () => {
     await recordCase(cases, {
         id: 'win_provider_root_AUTO-05',
         expected: 'describe/manifest state non-cryptographic ACL; different installBinding roots are independent',
@@ -256,6 +257,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

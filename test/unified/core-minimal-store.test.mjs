@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawnSync} from 'node:child_process';
@@ -46,7 +47,7 @@ else { console.log(JSON.stringify({ok:false, error:r.error})); }
     return JSON.parse(line);
 }
 
-test('core_minimal_store_AUTO-01 two actual processes contend and never write simultaneously', async () => {
+windowsTest('core_minimal_store_AUTO-01 two actual processes contend and never write simultaneously', async () => {
     await recordCase(cases, {
         id: 'core_minimal_store_AUTO-01',
         expected: 'second writer gets RESOURCE_BUSY; after first writer closes the second can write',
@@ -72,7 +73,7 @@ test('core_minimal_store_AUTO-01 two actual processes contend and never write si
     });
 });
 
-test('core_minimal_store_AUTO-02 history and tab binding replay after close', async () => {
+windowsTest('core_minimal_store_AUTO-02 history and tab binding replay after close', async () => {
     await recordCase(cases, {
         id: 'core_minimal_store_AUTO-02',
         expected: 'three fixture messages and tab binding replay exactly once in order after close/open',
@@ -107,7 +108,7 @@ test('core_minimal_store_AUTO-02 history and tab binding replay after close', as
     });
 });
 
-test('core_minimal_store_AUTO-03 unknown newer schema is read-only and leaves bytes unchanged', async () => {
+windowsTest('core_minimal_store_AUTO-03 unknown newer schema is read-only and leaves bytes unchanged', async () => {
     await recordCase(cases, {
         id: 'core_minimal_store_AUTO-03',
         expected: 'storageSchemaVersion=2 cannot be written or truncated; typed UNKNOWN_NEWER_SCHEMA read-only',
@@ -155,6 +156,12 @@ test('core_minimal_store_AUTO-04 provider unavailable is not bypassed', async ()
             assert.equal(empty.ok, false);
             assert.equal(empty.error.code, 'PROVIDER_UNAVAILABLE');
             const positive = await openSessionStore({...settings, writable: true});
+            if (process.platform !== 'win32') {
+                assert.equal(positive.ok, false);
+                assert.equal(positive.error.code, 'PROVIDER_UNAVAILABLE');
+                assert.equal(existsSync(dir), false);
+                return {unsupported: true};
+            }
             assert.equal(positive.ok, true);
             await positive.store.close();
             return {fault: fault.error.code, empty: empty.error.code, noDirCreated: true, positiveControl: positive.mode};
@@ -164,6 +171,7 @@ test('core_minimal_store_AUTO-04 provider unavailable is not bypassed', async ()
 
 after(() => {
     const cleanup = isolation.cleanup();
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

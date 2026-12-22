@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, readFileSync, unlinkSync, writeFileSync} from 'node:fs';
@@ -43,7 +44,7 @@ function dirFor(root, scope, session) {
     return path.join(root, 'scopes', scope, 'sessions', session);
 }
 
-test('store_transactions_AUTO-01 failure boundaries surface typed errors and stop the writer queue', async () => {
+windowsTest('store_transactions_AUTO-01 failure boundaries surface typed errors and stop the writer queue', async () => {
     await recordCase(cases, {
         id: 'store_transactions_AUTO-01',
         expected: 'ENOSPC/EACCES/EIO write or sync failure returns WRITE_FAILED, does not publish in-memory success, and crash tail stays read-only',
@@ -127,7 +128,7 @@ test('store_transactions_AUTO-01 failure boundaries surface typed errors and sto
     });
 });
 
-test('store_transactions_AUTO-02 unknown effects never autoretry and durable witness keeps an own event ref', async () => {
+windowsTest('store_transactions_AUTO-02 unknown effects never autoretry and durable witness keeps an own event ref', async () => {
     await recordCase(cases, {
         id: 'store_transactions_AUTO-02',
         expected: 'unknown intent/attempt stays unknown without retry; durable witness classifies not_dispatched with its own EventRef',
@@ -168,7 +169,7 @@ test('store_transactions_AUTO-02 unknown effects never autoretry and durable wit
     });
 });
 
-test('store_transactions_AUTO-03 missing metadata/head stay non-writable; salvage branches verified prefix', async () => {
+windowsTest('store_transactions_AUTO-03 missing metadata/head stay non-writable; salvage branches verified prefix', async () => {
     await recordCase(cases, {
         id: 'store_transactions_AUTO-03',
         expected: 'missing metadata/head never convert original to writable; truncated source salvage creates a new branch with copied prefix',
@@ -238,7 +239,7 @@ test('store_transactions_AUTO-03 missing metadata/head stay non-writable; salvag
     });
 });
 
-test('store_transactions_AUTO-04 writable and owner epoch are rechecked after await', async () => {
+windowsTest('store_transactions_AUTO-04 writable and owner epoch are rechecked after await', async () => {
     await recordCase(cases, {
         id: 'store_transactions_AUTO-04',
         expected: 'after await closes/handoffs or stale epoch mutations are fenced; current epoch commits',
@@ -336,6 +337,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

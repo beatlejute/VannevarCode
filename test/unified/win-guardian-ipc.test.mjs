@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -79,7 +80,7 @@ async function waitGone(p, pid, timeoutMs = 3000) {
     return p.getProcessIdentity(pid) === null;
 }
 
-test('win_guardian_ipc_AUTO-01 bootstrap crash windows clean up by exact identity', async () => {
+windowsTest('win_guardian_ipc_AUTO-01 bootstrap crash windows clean up by exact identity', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-01',
         expected: 'faults before/after spawn/connect/handshake abort via exact helper identity, not wildcard kill',
@@ -124,7 +125,7 @@ test('win_guardian_ipc_AUTO-01 bootstrap crash windows clean up by exact identit
     });
 });
 
-test('win_guardian_ipc_AUTO-02 ACK completes transfer pin and EH keeps original Job handle', async () => {
+windowsTest('win_guardian_ipc_AUTO-02 ACK completes transfer pin and EH keeps original Job handle', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-02',
         expected: 'transfer pin false before ACK, true after ACK; original Job handle stays open until cleanup',
@@ -155,7 +156,7 @@ test('win_guardian_ipc_AUTO-02 ACK completes transfer pin and EH keeps original 
     });
 });
 
-test('win_guardian_ipc_AUTO-03 guardian crash after ACK is handled by surviving EH handle', async () => {
+windowsTest('win_guardian_ipc_AUTO-03 guardian crash after ACK is handled by surviving EH handle', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-03',
         expected: 'after guardian exact termination the original EH Job handle cleans the runtime',
@@ -185,7 +186,7 @@ test('win_guardian_ipc_AUTO-03 guardian crash after ACK is handled by surviving 
     });
 });
 
-test('win_guardian_ipc_AUTO-04 bInheritHandles=TRUE grandchild does not inherit Job or lease handles', async () => {
+windowsTest('win_guardian_ipc_AUTO-04 bInheritHandles=TRUE grandchild does not inherit Job or lease handles', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-04',
         expected: 'raw inheritHandles child does not retain lease or expose inheritable job handle',
@@ -242,7 +243,7 @@ process.exit(0);
     });
 });
 
-test('win_guardian_ipc_AUTO-05 recovery EH reads status/receipt/ACK and cannot launch or adopt', async () => {
+windowsTest('win_guardian_ipc_AUTO-05 recovery EH reads status/receipt/ACK and cannot launch or adopt', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-05',
         expected: 'draining guardian authenticates new EH without old nonce; receipt/ACK readable; owner commands rejected',
@@ -337,7 +338,7 @@ setTimeout(() => {}, 60000);
     });
 });
 
-test('win_guardian_ipc_AUTO-06 renderer gets no pipe/duplicate authority and privilege is described honestly', async () => {
+windowsTest('win_guardian_ipc_AUTO-06 renderer gets no pipe/duplicate authority and privilege is described honestly', async () => {
     await recordCase(cases, {
         id: 'win_guardian_ipc_AUTO-06',
         expected: 'guardian/recovery object surfaces hide pipe and duplicate authority; provider privilege description is honest',
@@ -379,6 +380,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

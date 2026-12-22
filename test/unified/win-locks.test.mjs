@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn, spawnSync} from 'node:child_process';
@@ -48,7 +49,7 @@ ${body}
     return JSON.parse(result.stdout.trim().split(/\r?\n/).filter(Boolean).pop());
 }
 
-test('win_locks_AUTO-01 two actual processes cannot both hold the session lock', async () => {
+windowsTest('win_locks_AUTO-01 two actual processes cannot both hold the session lock', async () => {
     await recordCase(cases, {
         id: 'win_locks_AUTO-01',
         expected: 'a second process receives RESOURCE_BUSY while the first holds the session lock',
@@ -76,7 +77,7 @@ test('win_locks_AUTO-01 two actual processes cannot both hold the session lock',
     });
 });
 
-test('win_locks_AUTO-02 owner close/death releases lock; timestamp does not steal', async () => {
+windowsTest('win_locks_AUTO-02 owner close/death releases lock; timestamp does not steal', async () => {
     await recordCase(cases, {
         id: 'win_locks_AUTO-02',
         expected: 'lock survives mtime changes and wait, releases on owner exit/death, double release is harmless',
@@ -145,7 +146,7 @@ await new Promise((r) => setTimeout(r, 60000));
     });
 });
 
-test('win_locks_AUTO-03 handles are non-inheritable and opaque', async () => {
+windowsTest('win_locks_AUTO-03 handles are non-inheritable and opaque', async () => {
     await recordCase(cases, {
         id: 'win_locks_AUTO-03',
         expected: 'handle reports non-inheritable, exposes no raw handle in keys/JSON, grandchild does not retain lock',
@@ -183,7 +184,7 @@ setTimeout(() => process.exit(0), 100);
     });
 });
 
-test('win_locks_AUTO-04 missing or replaced lease identity does not grant capacity', async () => {
+windowsTest('win_locks_AUTO-04 missing or replaced lease identity does not grant capacity', async () => {
     await recordCase(cases, {
         id: 'win_locks_AUTO-04',
         expected: 'lease occupancy comes from share=0 handle; missing or replaced slot identity is typed refusal',
@@ -236,6 +237,7 @@ test('win_locks_AUTO-04 missing or replaced lease identity does not grant capaci
 
 after(() => {
     const cleanup = isolation.cleanup();
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

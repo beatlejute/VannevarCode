@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
@@ -111,7 +112,7 @@ setTimeout(() => { lock.release(); process.exit(0); }, Number(process.env.VC_HOL
     };
 }
 
-test('win_receipt_storage_AUTO-01 quota constants and non-double pending obligation accounting', async () => {
+windowsTest('win_receipt_storage_AUTO-01 quota constants and non-double pending obligation accounting', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-01',
         expected: '64 MiB/4096, 1 MiB headroom, 100 KiB obligation limit; rewriting claim does not double charge',
@@ -139,7 +140,7 @@ test('win_receipt_storage_AUTO-01 quota constants and non-double pending obligat
     });
 });
 
-test('win_receipt_storage_AUTO-02 immutable publish is exact-byte/no-overwrite/no temp leftovers independent of JSON', async () => {
+windowsTest('win_receipt_storage_AUTO-02 immutable publish is exact-byte/no-overwrite/no temp leftovers independent of JSON', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-02',
         expected: 'same raw bytes idempotent, different raw bytes conflict, target exact bytes preserved and temp cleaned',
@@ -164,7 +165,7 @@ test('win_receipt_storage_AUTO-02 immutable publish is exact-byte/no-overwrite/n
     });
 });
 
-test('win_receipt_storage_AUTO-03 slow lock holder produces bounded busy/pending and no late admission', async () => {
+windowsTest('win_receipt_storage_AUTO-03 slow lock holder produces bounded busy/pending and no late admission', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-03',
         expected: 'contender waits for lock settlement then succeeds; timed-out late acquisition creates no record',
@@ -194,7 +195,7 @@ test('win_receipt_storage_AUTO-03 slow lock holder produces bounded busy/pending
     });
 });
 
-test('win_receipt_storage_AUTO-04 ACK works without helper; unacked receipt and UNKNOWN claim survive GC', async () => {
+windowsTest('win_receipt_storage_AUTO-04 ACK works without helper; unacked receipt and UNKNOWN claim survive GC', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-04',
         expected: 'ACK publish requires no helper; GC retains unacked receipts and unknown claims, removes acked receipts',
@@ -219,7 +220,7 @@ test('win_receipt_storage_AUTO-04 ACK works without helper; unacked receipt and 
     });
 });
 
-test('win_receipt_storage_AUTO-05 advisory hint is non-authoritative; lock recheck decides admission', async () => {
+windowsTest('win_receipt_storage_AUTO-05 advisory hint is non-authoritative; lock recheck decides admission', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-05',
         expected: 'hint reports known_full without authority; admission rechecks under lock and other quota instance can still accept',
@@ -248,7 +249,7 @@ test('win_receipt_storage_AUTO-05 advisory hint is non-authoritative; lock reche
     });
 });
 
-test('win_receipt_storage_AUTO-06 admitted settlement closes obligations but receipt still needs ACK', async () => {
+windowsTest('win_receipt_storage_AUTO-06 admitted settlement closes obligations but receipt still needs ACK', async () => {
     await recordCase(cases, {
         id: 'win_receipt_storage_AUTO-06',
         expected: 'settled claim releases pending obligation; receipt remains until explicit ACK then GC removes it',
@@ -279,6 +280,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

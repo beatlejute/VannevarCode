@@ -246,6 +246,8 @@ function isHeapOomCrash(output) {
 function runOnce(file) {
     return new Promise((resolve) => {
         const fileStarted = Date.now();
+        // Large disk and process stress fixtures need a separate bound on shared runners.
+        const timeoutMs = /\/(performance-corpus|win-process-tree)\.test\.mjs$/.test(file) ? 180000 : perFileTimeoutMs;
         const child = spawn(process.execPath, [
             `--max-old-space-size=${maxOldSpaceMb}`,
             '--require', memoryProbePath,
@@ -267,9 +269,9 @@ function runOnce(file) {
         child.stdout.on('data', append);
         child.stderr.on('data', append);
         const timer = setTimeout(() => {
-            console.error(`TIMEOUT ${file} after ${perFileTimeoutMs / 1000}s — killing process tree`);
+            console.error(`TIMEOUT ${file} after ${timeoutMs / 1000}s — killing process tree`);
             killTree(child);
-        }, perFileTimeoutMs);
+        }, timeoutMs);
         child.on('error', (error) => {
             clearTimeout(timer);
             live.delete(child);
@@ -311,6 +313,8 @@ async function runNext() {
     const free = mb(os.freemem());
     const heap = mb(process.memoryUsage().heapUsed);
     if (result.ok) {
+        const skipped = result.output.match(/(?:^# skipped |^ℹ skipped )(\d+)/m);
+        if (Number(skipped?.[1])) console.log(`SKIP ${file}: ${skipped[1]} unavailable cases`);
         console.log(`PASS ${file} (${result.seconds}s) child ${childMemory(result.output)} runner-heap ${heap}MB free ${free}MB`);
     } else {
         failed += 1;

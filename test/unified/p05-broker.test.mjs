@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
@@ -65,7 +66,7 @@ test('P05_BROKER_AUTO-02 mutated resources, revoked grant and store flip block p
     });
 });
 
-test('P05_BROKER_AUTO-03 durable intent precedes permit and unknown outcome has no autoretry', async () => {
+windowsTest('P05_BROKER_AUTO-03 durable intent precedes permit and unknown outcome has no autoretry', async () => {
     await recordCase(cases, {
         id: 'P05_BROKER_AUTO-03',
         expected: 'tool_intent is durably appended before permit; unresolved intent classified unknown without retry',
@@ -109,6 +110,7 @@ test('P05_BROKER_AUTO-04 planned attempt suffices without delivery receipt', asy
 after(() => {
     let cleanup = true;
     try { cleanup = isolation.cleanup(); } catch { cleanup = false; }
+    if (process.platform !== 'win32') return;
     const report = buildReport({task: TASK, cases, conclusion: cases.length === 4 && cases.every((c) => c.verdict === 'PASS') ? 'PASS' : 'FAIL', isolation: {root: isolation.root, cleanup, before: {platform: process.platform, arch: process.arch}}, identity: identitySources(SOURCE_PATHS)});
     report.isolation.after = {};
     publishEvidence(TASK, report);

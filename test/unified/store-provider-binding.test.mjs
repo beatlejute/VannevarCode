@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync} from 'node:fs';
@@ -40,7 +41,7 @@ function binding(overrides = {}) {
     return {installBinding: 'i1', hostAuthority: 'h1', providerControlRootId: 'r1', initializationOperationId: 'op-1', initializationOwnerInstanceId: 'owner-1', revision: 1, ...overrides};
 }
 
-test('store_provider_binding_AUTO-01 local refs beyond 16 KiB do not inflate guard', async () => {
+windowsTest('store_provider_binding_AUTO-01 local refs beyond 16 KiB do not inflate guard', async () => {
     await recordCase(cases, {
         id: 'store_provider_binding_AUTO-01',
         expected: 'guard bytes stay bounded/unchanged while derived local launch index grows',
@@ -63,7 +64,7 @@ test('store_provider_binding_AUTO-01 local refs beyond 16 KiB do not inflate gua
     });
 });
 
-test('store_provider_binding_AUTO-02 own fresh initializer allowed; previous/UNKNOWN intent not fresh', async () => {
+windowsTest('store_provider_binding_AUTO-02 own fresh initializer allowed; previous/UNKNOWN intent not fresh', async () => {
     await recordCase(cases, {
         id: 'store_provider_binding_AUTO-02',
         expected: 'own op/owner guard revision1 allowed; different op rejected; unavailable inventory rejected',
@@ -88,7 +89,7 @@ test('store_provider_binding_AUTO-02 own fresh initializer allowed; previous/UNK
     });
 });
 
-test('store_provider_binding_AUTO-03 corrupt/unreadable guard blocks provisioning without slot changes', async () => {
+windowsTest('store_provider_binding_AUTO-03 corrupt/unreadable guard blocks provisioning without slot changes', async () => {
     await recordCase(cases, {
         id: 'store_provider_binding_AUTO-03',
         expected: 'corrupt and unreadable guards are typed failures and do not touch provider slots',
@@ -119,7 +120,7 @@ test('store_provider_binding_AUTO-03 corrupt/unreadable guard blocks provisionin
     });
 });
 
-test('store_provider_binding_AUTO-04 preparation/recheck avoid catalog lock and detect revision change', async () => {
+windowsTest('store_provider_binding_AUTO-04 preparation/recheck avoid catalog lock and detect revision change', async () => {
     await recordCase(cases, {
         id: 'store_provider_binding_AUTO-04',
         expected: 'prepare and recheck succeed while catalog lock held externally; stale revision rejected',
@@ -150,7 +151,7 @@ test('store_provider_binding_AUTO-04 preparation/recheck avoid catalog lock and 
     });
 });
 
-test('store_provider_binding_AUTO-05 empty derived index does not prove absence of history', async () => {
+windowsTest('store_provider_binding_AUTO-05 empty derived index does not prove absence of history', async () => {
     await recordCase(cases, {
         id: 'store_provider_binding_AUTO-05',
         expected: 'unavailable/has_history inventories block freshness even with empty derived index; refs block too',
@@ -182,6 +183,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

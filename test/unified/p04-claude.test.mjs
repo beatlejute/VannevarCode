@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdirSync} from 'node:fs';
@@ -53,7 +54,7 @@ test('P04_CLAUDE_AUTO-01 nonfatal stderr vs typed fatal/parse/stdin failures', a
     });
 });
 
-test('P04_CLAUDE_AUTO-02 only current-attempt native acceptance persists durable delivered', async () => {
+windowsTest('P04_CLAUDE_AUTO-02 only current-attempt native acceptance persists durable delivered', async () => {
     await recordCase(cases, {
         id: 'P04_CLAUDE_AUTO-02',
         expected: 'write/drain/init/foreign attempt frames do not accept or persist; matching run_finished does',
@@ -132,6 +133,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

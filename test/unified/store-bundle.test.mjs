@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
@@ -47,7 +48,7 @@ function addBlob(root, bytes) {
     return digest;
 }
 
-test('store_bundle_AUTO-01 A→B→new turn/blob→C resolves closure without A exactly once', async () => {
+windowsTest('store_bundle_AUTO-01 A→B→new turn/blob→C resolves closure without A exactly once', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-01',
         expected: 'history and closure survive re-export/import without external source or duplicates',
@@ -84,7 +85,7 @@ test('store_bundle_AUTO-01 A→B→new turn/blob→C resolves closure without A 
     });
 });
 
-test('store_bundle_AUTO-02 missing mandatory blob/proof/prefix yields partial, not writable-ready', async () => {
+windowsTest('store_bundle_AUTO-02 missing mandatory blob/proof/prefix yields partial, not writable-ready', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-02',
         expected: 'partial bundle reports exact reasons and creates no writable target',
@@ -122,7 +123,7 @@ test('store_bundle_AUTO-02 missing mandatory blob/proof/prefix yields partial, n
     });
 });
 
-test('store_bundle_AUTO-03 hash and path escape mismatches are rejected without repair', async () => {
+windowsTest('store_bundle_AUTO-03 hash and path escape mismatches are rejected without repair', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-03',
         expected: 'tampered member hash and unsafe relative path throw typed errors and leave target absent',
@@ -167,7 +168,7 @@ test('store_bundle_AUTO-03 hash and path escape mismatches are rejected without 
     });
 });
 
-test('store_bundle_AUTO-04 target authority state/queue is empty after import', async () => {
+windowsTest('store_bundle_AUTO-04 target authority state/queue is empty after import', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-04',
         expected: 'queue entries/bytes zero; grants/permits/attempts/receipts/runtime/native resume are not revived',
@@ -203,7 +204,7 @@ test('store_bundle_AUTO-04 target authority state/queue is empty after import', 
     });
 });
 
-test('store_bundle_AUTO-05 source bytes unchanged and target tab/continuation explicit', async () => {
+windowsTest('store_bundle_AUTO-05 source bytes unchanged and target tab/continuation explicit', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-05',
         expected: 'source raw snapshot unchanged; target tab binding null and continuationOf explicit',
@@ -242,7 +243,7 @@ test('store_bundle_AUTO-05 source bytes unchanged and target tab/continuation ex
     });
 });
 
-test('store_bundle_AUTO-06 late source receipt does not affect target; draft gets new identity', async () => {
+windowsTest('store_bundle_AUTO-06 late source receipt does not affect target; draft gets new identity', async () => {
     await recordCase(cases, {
         id: 'store_bundle_AUTO-06',
         expected: 'target events unchanged by late source receipt; draft inputId is fresh',
@@ -281,6 +282,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

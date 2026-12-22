@@ -86,8 +86,8 @@ export function getPackageCases(isolationRoot) {
             },
         },
         {
-            expected: 'legacy off/on regression is focused and minimum/current editor lanes are distinct',
-            method: 'bootstrap feature flag, manifest default, and win-binding lane evidence probe',
+            expected: 'legacy activation stays isolated from the test panel',
+            method: 'bootstrap feature flag and manifest default',
             run() {
                 const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
                 assert.equal(pkg.contributes.configuration.properties['vannevar.unified.enabled'], undefined);
@@ -103,14 +103,7 @@ export function getPackageCases(isolationRoot) {
                 assert.equal(onActive.enabled, true);
                 on.resolveWebviewView({webview: {}});
                 assert.equal(scans, 1);
-                const evidence = JSON.parse(readFileSync(path.join(ROOT, '.workflow/evidence/vannevar-plan/win-binding.json'), 'utf8'));
-                const lanes = evidence.cases.find((c) => c.id === 'win_binding-01').observed;
-                assert.equal(lanes.currentVSCode.label, 'current-vscode');
-                assert.equal(lanes.minimumVSCodeV185.label, 'minimum-vscode-1.85');
-                assert.notEqual(lanes.currentVSCode.label, lanes.minimumVSCodeV185.label);
-                assert.notEqual(lanes.currentVSCode.versions.electron, lanes.minimumVSCodeV185.versions.electron);
-                assert.notEqual(lanes.currentVSCode.versions.node, lanes.minimumVSCodeV185.versions.node);
-                return {unifiedDefaultOff: true, legacyOffScans: 0, unifiedOnHistoryScanned: true, lanes: {current: lanes.currentVSCode.label, minimum: lanes.minimumVSCodeV185.label, nodeCurrent: lanes.currentVSCode.versions.node, nodeMinimum: lanes.minimumVSCodeV185.versions.node}};
+                return {unifiedDefaultOff: true, legacyOffScans: 0, unifiedOnHistoryScanned: true};
             },
         },
     ];

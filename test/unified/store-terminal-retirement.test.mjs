@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {cpSync, existsSync, mkdirSync, readFileSync, rmSync, unlinkSync, writeFileSync} from 'node:fs';
@@ -170,7 +171,7 @@ test('store_terminal_retirement_AUTO-05 review_required clears only on sufficien
     });
 });
 
-test('store_terminal_retirement_AUTO-06 reachable terminalProof inventory round-trips without original Store', async () => {
+windowsTest('store_terminal_retirement_AUTO-06 reachable terminalProof inventory round-trips without original Store', async () => {
     await recordCase(cases, {
         id: 'store_terminal_retirement_AUTO-06',
         expected: 'only reachable proofs exported/imported/re-exported as provenance; missing member partial',
@@ -217,6 +218,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

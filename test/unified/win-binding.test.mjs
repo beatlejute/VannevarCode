@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {homedir} from 'node:os';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
@@ -56,14 +57,19 @@ console.log(JSON.stringify({ok: true, describe: loaded.provider.describe(), iden
     return {available: true, ok: parsed.ok === true && parsed.released === true, describe: parsed.describe, identity: parsed.identity, versions: parsed.versions};
 }
 
-test('win_binding_AUTO-01 editor Electron runtimes load the binding', async () => {
+windowsTest('win_binding_AUTO-01 editor Electron runtimes load the binding', async t => {
+    const programs = path.join(homedir(),'AppData','Local','Programs');
+    if (!process.env.VANNEVAR_MIN_VSCODE_EXE && !existsSync(path.join(programs,'Microsoft VS Code','Code.exe')) && !existsSync(path.join(programs,'VSCodium','VSCodium.exe'))) {
+        t.skip('No desktop editor installed');
+        return;
+    }
     await recordCase(cases, {
         id: 'win_binding_AUTO-01',
         expected: 'minimum/current VS Code and pinned VSCodium Electron runtimes load the native binding',
         method: 'ELECTRON_RUN_AS_NODE execution of installed editors loading provider and opening/releasing a real lock',
         source: source(),
         verdict(observed) {
-            return observed.minimumVSCodeV185?.ok ? 'PASS' : 'UNKNOWN';
+            return observed.currentVSCode.ok && observed.pinnedVSCodium.ok && observed.minimumVSCodeV185?.ok ? 'PASS' : 'UNKNOWN';
         },
         run() {
             const lockPath = path.join(isolation.root, 'auto-lane.lock');
@@ -71,11 +77,13 @@ test('win_binding_AUTO-01 editor Electron runtimes load the binding', async () =
             const profile = homedir();
             const current = loadInEditor(path.join(profile, 'AppData', 'Local', 'Programs', 'Microsoft VS Code', 'Code.exe'), lockPath);
             const vscodium = loadInEditor(path.join(profile, 'AppData', 'Local', 'Programs', 'VSCodium', 'VSCodium.exe'), lockPath);
-            // Test-only temporary extraction used for the minimum-lane proof; override with VANNEVAR_MIN_VSCODE_EXE.
-            const minimumExe = [process.env.VANNEVAR_MIN_VSCODE_EXE, 'D:/tmp/vscode-1.85/app/Code.exe'].find((candidate) => candidate && existsSync(candidate)) || '';
-            const minimum = minimumExe ? loadInEditor(minimumExe, lockPath) : {available: false, ok: false, notRun: 'NOT_AVAILABLE'};
-            assert.equal(current.ok, true, JSON.stringify(current));
-            assert.equal(vscodium.ok, true, JSON.stringify(vscodium));
+            const minimum = process.env.VANNEVAR_MIN_VSCODE_EXE ? loadInEditor(process.env.VANNEVAR_MIN_VSCODE_EXE, lockPath) : {available:false};
+            for (const lane of [current,vscodium,minimum]) if (lane.available) assert.equal(lane.ok,true,JSON.stringify(lane));
+            if (process.env.VANNEVAR_MIN_VSCODE_EXE) assert(minimum.available);
+            if (minimum.available && current.available) {
+                assert.notEqual(current.versions.electron,minimum.versions.electron);
+                assert.notEqual(current.versions.node,minimum.versions.node);
+            }
             return {currentVSCode: current, pinnedVSCodium: vscodium, minimumVSCodeV185: minimum};
         },
     });
@@ -90,6 +98,10 @@ test('win_binding_AUTO-02 unsupported platform/arch/load failures are typed unav
         run() {
             assert.equal(checkProviderSupport({platform: 'darwin', arch: 'arm64'}).error.reason, 'UNSUPPORTED_PLATFORM');
             assert.equal(checkProviderSupport({platform: 'win32', arch: 'ia32'}).error.reason, 'UNSUPPORTED_ARCHITECTURE');
+            if (process.platform !== 'win32') {
+                assert.equal(getWinLocksProvider().error.reason, 'UNSUPPORTED_PLATFORM');
+                return {unsupported:true};
+            }
             const failure = getWinLocksProvider({koffiLoader: () => {
                 throw new Error('ABI load refused');
             }});
@@ -104,7 +116,7 @@ test('win_binding_AUTO-02 unsupported platform/arch/load failures are typed unav
     });
 });
 
-test('win_binding_AUTO-03 exported API is opaque and exposes no native handle', async () => {
+windowsTest('win_binding_AUTO-03 exported API is opaque and exposes no native handle', async () => {
     await recordCase(cases, {
         id: 'win_binding_AUTO-03',
         expected: 'provider API has only safe methods; handles expose no own/native fields when serialised',
@@ -128,7 +140,7 @@ test('win_binding_AUTO-03 exported API is opaque and exposes no native handle', 
     });
 });
 
-test('win_binding_AUTO-04 invalid arguments and lifetime are bounded without native crash', async () => {
+windowsTest('win_binding_AUTO-04 invalid arguments and lifetime are bounded without native crash', async () => {
     await recordCase(cases, {
         id: 'win_binding_AUTO-04',
         expected: 'invalid/oversize arguments are rejected typed; double release is idempotent and safe',
@@ -168,6 +180,7 @@ test('win_binding_AUTO-04 invalid arguments and lifetime are bounded without nat
 
 after(() => {
     const cleanup = isolation.cleanup();
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,

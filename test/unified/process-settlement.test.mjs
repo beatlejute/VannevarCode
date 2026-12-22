@@ -1,3 +1,4 @@
+import {windowsTest} from './helpers/windows-test.mjs';
 import {after, test} from 'node:test';
 import assert from 'node:assert/strict';
 import {existsSync, mkdirSync, writeFileSync} from 'node:fs';
@@ -70,7 +71,7 @@ function openStorage() {
     return new CompletionStorage({control: control.control, lockProvider: getWinLocksProvider().provider});
 }
 
-test('process_settlement_AUTO-01 EH-only crash requires durable Store proof; ledger alone insufficient', async () => {
+windowsTest('process_settlement_AUTO-01 EH-only crash requires durable Store proof; ledger alone insufficient', async () => {
     await recordCase(cases, {
         id: 'process_settlement_AUTO-01',
         expected: 'ledger-only proof refused; real Store acceptance releases reservation',
@@ -93,7 +94,7 @@ test('process_settlement_AUTO-01 EH-only crash requires durable Store proof; led
     });
 });
 
-test('process_settlement_AUTO-02 receipt commit/ACK loss and replay are idempotent', async () => {
+windowsTest('process_settlement_AUTO-02 receipt commit/ACK loss and replay are idempotent', async () => {
     await recordCase(cases, {
         id: 'process_settlement_AUTO-02',
         expected: 'flush loss holds; ACK loss commits acceptance; replay publishes ACK without second acceptance',
@@ -126,7 +127,7 @@ test('process_settlement_AUTO-02 receipt commit/ACK loss and replay are idempote
     });
 });
 
-test('process_settlement_AUTO-03 closure proofs release claims; existing receipt still needs ACK', async () => {
+windowsTest('process_settlement_AUTO-03 closure proofs release claims; existing receipt still needs ACK', async () => {
     await recordCase(cases, {
         id: 'process_settlement_AUTO-03',
         expected: 'surviving handle/full-boot closure requires no receipt; receipt presence sets ackRequired',
@@ -149,7 +150,7 @@ test('process_settlement_AUTO-03 closure proofs release claims; existing receipt
     });
 });
 
-test('process_settlement_AUTO-04 both-holder loss/Fast Startup remain cleanup_unknown with held reservation', async () => {
+windowsTest('process_settlement_AUTO-04 both-holder loss/Fast Startup remain cleanup_unknown with held reservation', async () => {
     await recordCase(cases, {
         id: 'process_settlement_AUTO-04',
         expected: 'fast_startup and both-holders-lost proofs cannot admit completion or release reservation',
@@ -250,6 +251,7 @@ after(() => {
     } catch {
         cleanup = false;
     }
+    if (process.platform !== 'win32') return;
     const report = buildReport({
         task: TASK,
         cases,
