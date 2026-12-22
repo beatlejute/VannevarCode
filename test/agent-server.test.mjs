@@ -322,13 +322,12 @@ async function main() {
     const provider = http.createServer(handleProbeRequest);
     let probed = null;
     await new Promise((r) => provider.listen(0, '127.0.0.1', r));
-    // A twin of the provider server bound on every interface, so the routed-probe tests can reach
-    // it under 127.0.0.2 — an address loopbackHost() does not exempt, which is what sends those
-    // probes through a proxy. (Loopback /8 works on Windows and Linux; on macOS this twin would
-    // need an alias, and these two cases would need to be skipped there.)
+    // A twin of the provider server bound on every interface, reachable on a non-loopback address
+    // of this host. That address is not exempt from proxy routing, so the probe must use the proxy.
     const wide = http.createServer(handleProbeRequest);
     await new Promise((r) => wide.listen(0, r));
     const widePort = wide.address().port;
+    const wideHost = Object.values(os.networkInterfaces()).flat().find((i) => i && !i.internal && i.family === 'IPv4')?.address;
     const providerEnv = {
         ANTHROPIC_BASE_URL: `http://127.0.0.1:${provider.address().port}`,
         ANTHROPIC_AUTH_TOKEN: 'sk-test',
@@ -432,7 +431,7 @@ async function main() {
     //     any use for a corporate proxy, and this suite serves the probe from 127.0.0.1.
     const proxiedEnv = {
         ...providerEnv,
-        ANTHROPIC_BASE_URL: `http://127.0.0.2:${widePort}`,
+        ANTHROPIC_BASE_URL: `http://${wideHost}:${widePort}`,
         HTTPS_PROXY: 'http://127.0.0.1:9',
         HTTP_PROXY: 'http://127.0.0.1:9',
     };
@@ -450,8 +449,8 @@ async function main() {
     // forever. Under that fallback the request reaches the target and comes back with the answer the
     // section above set up, so there is no unanswered route to assert on — the behaviour is right,
     // the assertion simply has nothing to measure.
-    if (!USES_ENV_PROXY) {
-        console.log(`SKIP — node ${process.versions.node} has no --use-env-proxy; the proxied probe route was not exercised`);
+    if (!USES_ENV_PROXY || !wideHost) {
+        console.log(`SKIP — ${!USES_ENV_PROXY ? `node ${process.versions.node} has no --use-env-proxy` : 'no non-loopback IPv4 interface'}; the proxied probe route was not exercised`);
     } else {
         await preflight(proxiedEnv, 'haiku', 'routed-dead');
         assert.match(

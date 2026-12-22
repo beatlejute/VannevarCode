@@ -52,14 +52,19 @@ jobs:
       - run: npm ci
       - name: Test launcher, permissions, routing, plugins, MCP and progress
         shell: bash
-        run: node --test test/pi-*.test.mjs test/model-host.test.mjs test/model-picker.test.mjs test/agent-server.test.mjs test/progress-launch.test.mjs test/progress-security.test.mjs
+        run: |
+          set +e
+          node --test test/pi-*.test.mjs test/model-host.test.mjs test/model-picker.test.mjs test/agent-server.test.mjs test/progress-launch.test.mjs test/progress-security.test.mjs 2>&1 | tee ci-tests.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then node scripts/ci-annotations.mjs ci-tests.log; exit "$status"; fi
       - name: Install pinned CLIs outside the checkout
         shell: bash
         run: npm install --prefix "$RUNNER_TEMP/cli-tools" --no-audit --no-fund @earendil-works/pi-coding-agent@1.5.0 @anthropic-ai/claude-code@2.1.347
       - name: Exercise both CLIs with an isolated loopback provider
         shell: bash
         run: |
-          node --input-type=module <<'NODE'
+          set +e
+          node --input-type=module > ci-cli.log 2>&1 <<'NODE'
           import {join,delimiter} from 'node:path';
           import {execFileSync} from 'node:child_process';
           import cli from './runtime/pi-cli.cjs';
@@ -71,4 +76,7 @@ jobs:
           execFileSync(claude,['--version'],{stdio:'inherit'});
           execFileSync(process.execPath,['test/pi-rpc-local.mjs',claude],{stdio:'inherit',timeout:300000});
           NODE
+          status=$?
+          cat ci-cli.log
+          if [ "$status" -ne 0 ]; then node scripts/ci-annotations.mjs ci-cli.log; exit "$status"; fi
       - run: node scripts/build-vsix.mjs
