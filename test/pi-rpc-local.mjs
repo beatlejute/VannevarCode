@@ -132,7 +132,7 @@ try {
         writeFileSync(join(dir,'probe.txt'),'before');
         const env = {PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,TEMP:dir,TMP:dir,HOME:dir,USERPROFILE:dir,
             ENABLE_TOOL_SEARCH:'false',CLAUDE_CONFIG_DIR:join(dir,'config'),ANTHROPIC_BASE_URL:`http://127.0.0.1:${port}/pi/localprobe/probe`,
-            ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${key}`,ANTHROPIC_AUTH_TOKEN:token,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1'};
+            ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${key}`,ANTHROPIC_AUTH_TOKEN:token,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',CLAUDE_CODE_AUTO_MODE_SERVER:'0',CLAUDE_CODE_DISABLE_ARTIFACT:'1',NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1'};
         if(mode==='slash') await authorize('[Pi command] /demo value');
         expansionSeen=false;
         const proc=spawn(process.argv[2],['--bare','--no-session-persistence','--strict-mcp-config','--permission-mode',['degraded','slash'].includes(mode)?'default':mode,
