@@ -2578,7 +2578,14 @@
     // An MCP server never sees the tool_use id of the call that reached it, so the manifest cannot
     // name the block it belongs to. The prompt can: it is the same string on both sides, and it is
     // already on screen. An ambiguous match must not supply another run’s identity.
-    function runForPrompt(prompt, profile) {
+    function agentProfile(input) {
+        return input?.profile || (input?.provider ? (input.cli==='pi'?'pi:':'')+input.provider : null);
+    }
+    function agentProviderLabel(run) {
+        if (!run.cli) return run.profile || '?';
+        return (run.cli==='pi'?'Pi':'Claude')+' · '+(providerName(run.profile) || '?');
+    }
+    function runForPrompt(prompt, profile, model) {
         if (typeof prompt !== 'string' || !prompt.trim()) return null;
         var best = null;
         for (var i = 0; i < agentRuns.length; i++) {
@@ -2586,6 +2593,7 @@
             // A run with a parent was started by another agent, not by this tab: it belongs inside
             // its parent's frame and must never be adopted by a block of its own.
             if (run.parent || claimedRuns[run.session] || (profile && profile !== run.profile)) continue;
+            if (run.cli==='pi' && model && model!==run.model) continue;
             if (run.owner && sessionField('sessionId') && run.owner !== sessionField('sessionId')) continue;
             if (!samePrompt(run.prompt, prompt)) continue;
             if (best) return null;
@@ -2886,7 +2894,7 @@
         return {
             running: running,
             state: run.state,
-            title: (run.profile || '?') + ' · ' + agentModel(run),
+            title: agentProviderLabel(run) + ' · ' + agentModel(run),
             note: [running ? 'running' : run.state, elapsed, tools ? tools + ' tool calls' : '', run.tokens || '', (run.error || '').slice(0, 80)]
                 .filter(Boolean)
                 .join(' · '),
@@ -2948,7 +2956,7 @@
                     paintFrame(host, block.id, open, nativeMeta(block, running, events, task), events);
                 } else if (block.name === MCP_AGENT_TOOL) {
                     var prompt = block.input && block.input.prompt;
-                    var run = runForPrompt(prompt,block.input && block.input.profile);
+                    var run = runForPrompt(prompt,agentProfile(block.input),block.input?.model);
                     if (!run) {
                         dropFrame(host);
                         continue;
@@ -3212,7 +3220,7 @@
             taskId: taskId,
             toolUseId: toolUseId,
             parentToolUseId: parentToolUseId,
-            description: mapLabel(run.profile, agentModel(run), run.description, run.prompt),
+            description: mapLabel(agentProviderLabel(run), agentModel(run), run.description, run.prompt),
             prompt: run.prompt || undefined,
             // The card reads the model field; subagentType is a role, not a model. Leaving model
             // unset makes the card fall back to the parent session's selection.
@@ -3252,7 +3260,7 @@
             taskId: MAP_PREFIX + call.block.id,
             toolUseId: call.block.id,
             parentToolUseId: call.parent,
-            description: mapLabel(input.profile, typeof input.model === 'string' ? 'requested: ' + input.model : '?', input.description, input.prompt),
+            description: mapLabel(agentProfile(input), typeof input.model === 'string' ? 'requested: ' + input.model : '?', input.description, input.prompt),
             prompt: typeof input.prompt === 'string' ? input.prompt : undefined,
             model: typeof input.model === 'string' ? 'requested: ' + input.model : '?',
             isBackgrounded: input.background === true,
@@ -3274,7 +3282,9 @@
         for (var i = 0; i < agentRuns.length; i++) {
             var run = agentRuns[i];
             if (claimed[run.session] || !samePrompt(run.prompt, prompt)) continue;
-            if (call.block.input.profile && call.block.input.profile !== run.profile) continue;
+            const requested=agentProfile(call.block.input);
+            if (requested && requested!==run.profile) continue;
+            if (run.cli==='pi' && call.block.input.model && call.block.input.model!==run.model) continue;
             if (run.owner && sessionField('sessionId') && run.owner !== sessionField('sessionId')) continue;
             // A delegated tab's own children have a parent too; its visible calls claim them
             // before the tree fallback, otherwise one run gets both a call and a run card.

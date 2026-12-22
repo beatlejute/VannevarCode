@@ -33,6 +33,14 @@ const CHANNEL_INITIALIZED = /channelInitialized\(([\w$]+)\)\{/;
 
 const PATCHES = [
     {
+        id: 'PATCH-HOST-BOUND-LAUNCH', file: 'extension.js', optional: true,
+        // The speculative process has no owning webview yet. Use the native no-preload branch
+        // so the normal channel launch installs the route, capability and tool hooks together.
+        find: /async launchAhead\([\w$]+,[\w$]+\)\{let ([\w$]+)=this\.launchInputs\(\);if\(\1===void 0\)return;/,
+        replace: (found, inputs) => found.replace(`${inputs}=this.launchInputs()`, `${inputs}=void 0/*__ccxBoundLaunch*/`),
+        where: 'replace',
+    },
+    {
         id: 'PATCH-HOST-READ-MESSAGES',
         file: 'extension.js',
         optional: true,

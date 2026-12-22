@@ -769,10 +769,10 @@ function runPiAuthCheck(provider) {
     return new Promise((resolve) => {
         try {
             const {spawn} = require('child_process');
-            const {resolveNode, resolvePiCli} = require('./pi-cli.cjs');
-            const child = spawn(resolveNode(), [resolvePiCli(), 'auth', 'check', '--provider', provider, '--json'], {
+            const cmd=require('./pi-cli.cjs').piCommand(['auth','check','--provider',provider,'--json']);
+            const child = spawn(cmd.file,cmd.args, {
                 windowsHide: true,
-                env: {...process.env, PI_SKIP_VERSION_CHECK: '1'},
+                env:cmd.env,
             });
             let out = '', err = '';
             const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ok: false, note: 'auth check timed out'}); }, 20000);
@@ -1609,9 +1609,10 @@ function agentRunsPayload() {
             owner: typeof run.owner === 'string' ? run.owner : null,
             description: typeof run.description === 'string' ? run.description : null,
             background: Boolean(run.background),
+            cli:run.cli || null,
             profile: run.profile || null,
             model: run.resolvedModel || run.model || null,
-            servedModel: state.model || null,
+            servedModel: state.model || run.servedModel || null,
             contextTokens: state.context || null,
             toolUses: state.tools,
             mode: run.mode || null,
@@ -2076,14 +2077,16 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         if (direct) stripForeignMessageIds(resumeSessionId);
         else stripMcpToolUseBlocks(resumeSessionId);
     }
-    if (!profile) return optionalProgressEnvironment(baseEnv, opts, context);
+    if (!profile && !launch?.piHooks?.trusted) return optionalProgressEnvironment(baseEnv, opts, context);
     const env = { ...baseEnv };
-    for (const k of managedKeys()) delete env[k];
-    if (pi || crossesProvider(profile)) for (const k of CREDENTIAL_KEYS) delete env[k];
-    Object.assign(env, adapter || profileEnv(profile));
+    if (profile) {
+        for (const k of managedKeys()) delete env[k];
+        if (pi || crossesProvider(profile)) for (const k of CREDENTIAL_KEYS) delete env[k];
+        Object.assign(env, adapter || profileEnv(profile));
+    }
 
     // Local adapter: without this the CLI routes even 127.0.0.1 through the corporate proxy and cannot connect
-    if (pi || localProxyPort(profile)) {
+    if (pi || (profile && localProxyPort(profile))) {
         const noProxy = '127.0.0.1,localhost';
         env.NO_PROXY = env.NO_PROXY ? `${env.NO_PROXY},${noProxy}` : noProxy;
         env.no_proxy = env.NO_PROXY;
@@ -2116,6 +2119,21 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         env.CLAUDE_CODE_DISABLE_ARTIFACT = '1';
     }
     const progressEnv = optionalProgressEnvironment(env, opts, context);
+    if (launch?.piHooks?.trusted && launch.identity && !launch.identity.conflict && (!pi || (launch.effortKey && validModelId(route.model)))) {
+        const server=path.join(DIR,'mcp','agent-server.mjs');
+        if (fs.existsSync(server) && !Object.hasOwn(opts.mcpServers || {},'vannevar')) {
+            // Keep the native MCP permission boundary. Only this server gets the route descriptor.
+            const serverEnv={ELECTRON_RUN_AS_NODE:'1',VANNEVAR_AGENT_PI_ROOT:launch.piHooks.cwd || opts.cwd || process.cwd()};
+            if (pi) Object.assign(serverEnv,{VANNEVAR_PI_PROFILE:profile,VANNEVAR_PI_MODEL:route.model,
+                VANNEVAR_PI_ENDPOINT:adapter.ANTHROPIC_BASE_URL,VANNEVAR_PI_AUTH:adapter.ANTHROPIC_AUTH_TOKEN,
+                VANNEVAR_PI_ROUTE:launch.effortKey});
+            for (const k of ['VANNEVAR_PROGRESS_CAP','VANNEVAR_PROGRESS_ENDPOINT','VANNEVAR_PROGRESS_PROTOCOL'])
+                if (progressEnv[k]) serverEnv[k]=progressEnv[k];
+            opts.mcpServers ||= {};
+            opts.mcpServers.vannevar={type:'stdio',command:process.execPath,args:[server],env:serverEnv};
+        }
+        if (pi) progressEnv.ENABLE_TOOL_SEARCH ??= 'false';
+    }
     dlog('envFor', { profile, session: resumeSessionId || 'new', baseUrl: env.ANTHROPIC_BASE_URL });
     console.log(`ccx: spawning with profile "${profile}" (session ${resumeSessionId || 'new'})`);
     return progressEnv;

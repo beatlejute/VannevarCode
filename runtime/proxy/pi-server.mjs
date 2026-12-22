@@ -11,12 +11,14 @@ import {createRequire} from 'node:module';
 import {createHash,randomUUID} from 'node:crypto';
 
 const require = createRequire(import.meta.url);
-const {resolveNode, resolvePiCli} = require('../pi-cli.cjs');
+const {piCommand} = require('../pi-cli.cjs');
 const portIndex = process.argv.indexOf('--port');
 const PORT = Number((portIndex !== -1 && process.argv[portIndex + 1]) || process.env.VANNEVAR_PI_PROXY_PORT || 8798);
 const token = process.env.VANNEVAR_PI_TOKEN;
 if (!token) throw new Error('Missing local Pi authorization');
 delete process.env.VANNEVAR_PI_TOKEN;
+const delegateKey=process.env.VANNEVAR_PI_DELEGATE;
+delete process.env.VANNEVAR_PI_DELEGATE;
 const active = new Set();
 // Claude can retry the same turn without its optional trailing context blocks.
 const refusals = new Map();
@@ -169,7 +171,7 @@ function runPi({provider, model, prompt, images, tools, thinking, signal, onText
             if (existsSync(dir)) resources.push(flag,dir);
         }
     }
-    const args = [resolvePiCli(), '--mode','rpc','--no-session','--no-builtin-tools','--no-extensions',
+    const args = ['--mode','rpc','--no-session','--no-builtin-tools','--no-extensions',
         ...extensions.flatMap(row=>['--extension',row.path]),'--extension',guard,...(catalog || command ? resources : ['--no-skills','--no-prompt-templates']),'--no-context-files','--no-mcp',...instructions,
         '--no-approve',...(probe || catalog ? ['--offline'] : []),...(catalog ? [] : ['--thinking',thinking,'--provider',provider,'--model',model])];
     return new Promise((resolve,reject) => {
@@ -182,7 +184,8 @@ function runPi({provider, model, prompt, images, tools, thinking, signal, onText
         let child;
         try {
             writeFileSync(file,JSON.stringify(command ? {tools,history:prompt} : tools),{flag:'wx',mode:0o600});
-            child = spawn(resolveNode(),args,{cwd,env:{...process.env,VANNEVAR_TOOL_FILE:file,VANNEVAR_HOOK_GATE:gate,PI_SKIP_VERSION_CHECK:'1'},stdio:['pipe','pipe','pipe'],windowsHide:true});
+            const cmd=piCommand(args);
+            child = spawn(cmd.file,cmd.args,{cwd,detached:process.platform!=='win32',env:{...cmd.env,VANNEVAR_TOOL_FILE:file,VANNEVAR_HOOK_GATE:gate},stdio:['pipe','pipe','pipe'],windowsHide:true});
         } catch (err) { cleanup(); return reject(err); }
         let levels, commands, notification;
         const calls = [];
@@ -196,7 +199,13 @@ function runPi({provider, model, prompt, images, tools, thinking, signal, onText
             clearTimeout(timer);
             signal.removeEventListener('abort',abort);
             cleanup();
-            child.kill();
+            // A POSIX wrapper can start Pi without replacing itself. Stop the private group.
+            if (child.pid && child.exitCode===null && child.signalCode===null) {
+                if (process.platform==='win32') child.kill();
+                else {
+                    try { process.kill(-child.pid,'SIGKILL'); } catch { child.kill('SIGKILL'); }
+                }
+            }
             if (error) reject(providerError(error)); else resolve(catalog ? commands : probe ? {levels,level:state.thinkingLevel} : {text,calls,usage});
         }
         function send(value) {
@@ -322,6 +331,11 @@ const server = http.createServer(async (req, res) => {
     if (!isPiPath) return sendError(res, 404, 'unknown route');
     const provider = decodeURIComponent(segments[1]);
     const model = decodeURIComponent(segments[2]);
+    if (delegateKey) {
+        const route=efforts.get(delegateKey);
+        if (!route || req.headers['x-vannevar-route']!==delegateKey || route.provider!==provider || route.model!==model)
+            return sendError(res,403,'Pi delegate route mismatch','permission_error');
+    }
     if (url.pathname.endsWith('/count_tokens')) {
         const body = await readBody(req).catch(() => '{}');
         return sendJson(res, 200, {input_tokens: Math.max(1, Math.ceil(body.length / 4))});
@@ -332,6 +346,8 @@ const server = http.createServer(async (req, res) => {
     try { rawBody = await readBody(req); request = JSON.parse(rawBody); } catch (error) { plog('bad body', provider, model, String(error?.message || error)); return sendError(res, 400, 'invalid JSON body', 'invalid_request_error'); }
     const routeKey = req.headers['x-vannevar-route'];
     const effort = efforts.get(routeKey);
+    if (routeKey && (!effort?.level || effort.model!==model || effort.provider!==provider))
+        return sendError(res,400,'Pi effort is not confirmed for this model','invalid_request_error');
     let extensions;
     try { extensions = effort?.hooks ? require('../pi-hooks.cjs').enabled(effort.hooks) : []; }
     catch { return sendError(res,400,'Cannot verify Pi hook settings','invalid_request_error'); }
@@ -351,9 +367,7 @@ const server = http.createServer(async (req, res) => {
         active.delete(controller);
         if (!res.writableEnded) controller.abort();
     });
-    const pinned = !!routeKey && request.thinking?.type !== 'disabled';
-    if (pinned && (!effort?.level || effort.model !== model || effort.provider !== provider))
-        return sendError(res,400,'Pi effort is not confirmed for this model','invalid_request_error');
+    const pinned = !!routeKey && (!!delegateKey || request.thinking?.type !== 'disabled');
     const thinking = pinned ? effort.level : thinkingLevel(request);
     plog('request', provider, model, 'bytes=' + rawBody.length, 'messages=' + (Array.isArray(request.messages) ? request.messages.length : 0), 'stream=' + (request.stream === true), 'thinking=' + thinking, 'thinkingParam=' + JSON.stringify(request.thinking || null));
     try {
@@ -426,7 +440,7 @@ const server = http.createServer(async (req, res) => {
 });
 process.on('unhandledRejection', (e) => plog('unhandledRejection', String(e && e.stack || e)));
 process.on('uncaughtException', (e) => plog('uncaughtException', String(e && e.stack || e)));
-server.listen(PORT, '127.0.0.1', () => { plog('listening', String(PORT)); console.log(`vannevar pi proxy listening on 127.0.0.1:${server.address().port}`); });
+server.listen(PORT, '127.0.0.1', () => { if (delegateKey && process.connected) process.send({type:'listening',port:server.address().port}); plog('listening', String(PORT)); console.log(`vannevar pi proxy listening on 127.0.0.1:${server.address().port}`); });
 server.on('error', (e) => { console.error(`pi proxy error: ${e.message}`); process.exit(1); });
 
 process.once('disconnect', () => {

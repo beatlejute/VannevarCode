@@ -27,7 +27,7 @@ const sockets = [];
 function loadHost() {
     Module._load = function (id, ...args) {
         if (id === 'vscode') return {
-            workspace: { getConfiguration: () => ({ get: (key, fallback) => key === 'progress.enabled' ? config.enabled : key === 'progress.nativeSemantic' ? false : fallback }) },
+            workspace: { isTrusted:true, getConfiguration: () => ({ get: (key, fallback) => key === 'progress.enabled' ? config.enabled : key === 'progress.nativeSemantic' ? false : fallback }) },
             Uri: { file: (file) => ({ fsPath: file }) },
         };
         if (id === 'os') return { ...os, homedir: () => home };
@@ -229,6 +229,30 @@ try {
     child.stderr.on('data', (data) => { output += data; });
     const status = await new Promise((resolve, reject) => { child.once('error', reject); child.once('exit', resolve); });
     assert.equal(status, 0, output);
+    mkdirSync(path.join(runtime,'mcp'),{recursive:true});
+    for (const file of ['pi-cli.cjs','pi-mcp.cjs','mcp/agent-server.mjs','mcp/progress-client.mjs'])
+        cpSync(new URL('../runtime/'+file,import.meta.url),path.join(runtime,file));
+    process.env.VANNEVAR_PI_BIN=path.join(home,'fixture.cjs');
+    writeFileSync(process.env.VANNEVAR_PI_BIN,'process.exit(0)');
+    const pi=view('pi');const piInput={};manager.pendingChannels.set('pi',{in:piInput});
+    pi.webview.receive({type:'ccx:apply',name:'pi:demo',model:'fixture'});
+    pi.webview.receive({type:'launch_claude',channelId:'pi'});
+    const piOpts={};const piEnv=host.envFor(ambient,undefined,piOpts,{manager,input:piInput});
+    const tool=piOpts.mcpServers.vannevar;
+    assert.equal(tool.env.VANNEVAR_PROGRESS_CAP,piEnv.VANNEVAR_PROGRESS_CAP);
+    assert.ok(piOpts.allowedTools.includes('mcp__vannevar__progress'));
+    const piPage=loadPage(pi.webview,pi.sent);
+    piPage.mount({id:piOpts.sessionId,busy:{value:true},subagentTasks:new Map(),messages:{value:[{type:'user',uuid:'pi-user',content:[{content:{type:'text',text:'Pi progress'}}]}]}});
+    const server=spawn(tool.command,tool.args,{env:{...tool.env,HOME:home,USERPROFILE:home,SystemRoot:process.env.SystemRoot},stdio:['pipe','pipe','pipe']});
+    let response='';server.stdout.on('data',chunk=>response+=chunk);
+    const answer=new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('MCP progress timed out: '+response)),7000);
+        server.on('error',reject);server.stdout.on('data',()=>{if(response.includes('\n')) {clearTimeout(timer);resolve();}});
+    });
+    try {
+        server.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'progress',arguments:{done:0,total:3,plan:['one','two','three']}}})+'\n');
+        await answer;assert.match(response,/Progress reported \(accepted\)/);
+    } finally { server.kill(); }
     config.enabled = false;
     const disabled = host.envFor(ambient, undefined, {}, { manager, input: input1 });
     assert.equal(Object.keys(disabled).some((key) => key.startsWith('VANNEVAR_PROGRESS_')), false);

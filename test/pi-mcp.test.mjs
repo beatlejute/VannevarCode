@@ -1,5 +1,6 @@
+import {execFileSync} from 'node:child_process';
 import {createRequire} from 'node:module';
-import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
+import {realpathSync,mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import assert from 'node:assert/strict';
@@ -27,6 +28,10 @@ try {
     assert.equal(rows.find(r=>r.name==='project').tools[0].name,'ping');
     assert.equal(rows.find(r=>r.name==='same').status,'disabled');
     assert.throws(()=>m.change('add','bad','local',{transport:'stdio',command:'test'}));
+    write(file,{mcpServers:{probe:{command:process.execPath,args:['-e','console.log(process.cwd())'],cwd:root}}});
+    const launch=m.servers().pi_probe;
+    const actual=execFileSync(launch.command,launch.args,{encoding:'utf8',env:{...process.env,...launch.env}}).trim();
+    assert.equal(realpathSync(actual),realpathSync(root));
     write(file,{mcpServers:{}});writeFileSync(file,'{broken');assert.throws(()=>m.change('add','demo','user',{transport:'stdio',command:'test'}));
     assert.equal(readFileSync(file,'utf8'),'{broken');
 } finally {rmSync(root,{recursive:true,force:true});}

@@ -6,6 +6,38 @@ Without Pi, the chat shows the model name and the usual provider controls, with 
 A saved Pi route remains identifiable and blocked until you install Pi or explicitly select a Claude provider.
 Reload the window after installing Pi to expose the CLI controls. There is no separate panel or feature flag.
 
+## CLI discovery and platforms
+
+The extension searches the extension host's PATH, npm, pnpm, Volta, nvm and common
+system directories, including Homebrew on both Mac architectures. For a remote window,
+install Pi on the machine running the extension host. Set `VANNEVAR_PI_BIN` to an
+absolute executable or JavaScript entry point and `VANNEVAR_NODE_BIN` to a compatible
+Node executable to override discovery. Restart the editor after environment changes.
+Windows npm shims are resolved to JavaScript without invoking a command shell. Unix
+executables and wrappers must have execute permission.
+
+## Vannevar MCP in Pi chats
+
+A trusted, unrestricted Pi chat attaches the bundled Vannevar server through Claude
+Code's native MCP transport. An explicitly supplied server with the same name is not
+replaced. Tool calls go through Claude Code permissions, not a separate Pi tool runner.
+Progress uses the current chat's broker and respects the progress setting. It is not
+necessary to register Vannevar a second time in Pi's MCP configuration.
+
+`list_profiles` includes Claude profiles and discovered Pi models in trusted chats.
+For independent delegation, use `run_agent` with `cli` (`claude` or `pi`), `provider`,
+`model` and `prompt`. Pi requires an exact catalog ID. For example, select a different
+Pi provider for a child without switching the parent chat. Explicit Pi routes use a
+private adapter for each run. The legacy `profile` form is still supported; passing
+the active `pi:<provider>` alone inherits the live parent route. A resumed Pi run
+keeps its provider and model. `check_agent` and `stop_agent` manage background tasks.
+
+Claude Code remains the tool and permission controller. Native Agent and Task inherit
+the chat route. Use Vannevar's `run_agent` for a different CLI, including a nested
+call where permissions allow it. Delegation does not automatically grant permission
+to start another agent. The existing delegation depth limit still applies.
+This integration does not add Vannevar to an independent Pi terminal session.
+
 ## Current conversation
 
 In the Claude Code chat menu open **Switch CLI…**, choose Claude Code or Pi, and select a provider.

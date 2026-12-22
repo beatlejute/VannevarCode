@@ -21,14 +21,15 @@ const provider=createServer(async(req,res)=>{
         res.writeHead(400,{'content-type':'application/json'});
         return res.end(JSON.stringify({error:{message:'Provider returned error',code:400,metadata:{raw:'DEGRADED function cannot be invoked'}}}));
     }
+    const bridge=q.tools?.find(t=>t.function.name.startsWith('mcp__vannevar__') || t.function.name==='Agent')?.function.name;
     const edit=q.tools?.some(t=>t.function.name==='Edit');
     offered ||= edit || q.tools?.some(t=>t.function.name==='Write');
     image ||= q.messages.some(m=>Array.isArray(m.content)&&m.content.some(c=>c.type==='image_url' && c.image_url.url.startsWith('data:image/')));
     const first=++calls===(edit?2:1);
     const read=edit && calls===1;
-    const delta=read?{role:"assistant",tool_calls:[{index:0,id:"read1",type:"function",function:{name:"Read",arguments:JSON.stringify({file_path:join(dir,"probe.txt")})}}]}:first?{role:'assistant',tool_calls:[{index:0,id:'call_1',type:'function',function:{name:edit?'Edit':'Write',arguments:JSON.stringify(edit?{file_path:join(dir,'probe.txt'),old_string:'before',new_string:'after'}:{file_path:join(dir,'probe.txt'),content:'ok'})}}]}:{role:'assistant',content:'complete'};
+    const delta=bridge && !edit?{role:'assistant',tool_calls:[{index:0,id:'bridge',type:'function',function:{name:bridge,arguments:'{}'}}]}:read?{role:"assistant",tool_calls:[{index:0,id:"read1",type:"function",function:{name:"Read",arguments:JSON.stringify({file_path:join(dir,"probe.txt")})}}]}:first?{role:'assistant',tool_calls:[{index:0,id:'call_1',type:'function',function:{name:edit?'Edit':'Write',arguments:JSON.stringify(edit?{file_path:join(dir,'probe.txt'),old_string:'before',new_string:'after'}:{file_path:join(dir,'probe.txt'),content:'ok'})}}]}:{role:'assistant',content:'complete'};
     res.writeHead(200,{'content-type':'text/event-stream'});
-    for(const [part,end] of [[delta,null],[{},(read||first)?'tool_calls':'stop']]) res.write('data: '+JSON.stringify({id:'local',object:'chat.completion.chunk',model:'probe',choices:[{index:0,delta:part,finish_reason:end}]})+'\n\n');
+    for(const [part,end] of [[delta,null],[{},(read||first||bridge)?'tool_calls':'stop']]) res.write('data: '+JSON.stringify({id:'local',object:'chat.completion.chunk',model:'probe',choices:[{index:0,delta:part,finish_reason:end}]})+'\n\n');
     res.end('data: [DONE]\n\n');
 });
 provider.listen(0,'127.0.0.1');await once(provider,'listening');
@@ -61,6 +62,13 @@ try {
             assert.equal((await request(false)).content[0].text,'complete');
             messages.length=1;
         }
+    }
+    for (const name of ['mcp__vannevar__progress','mcp__vannevar__run_agent','Agent']) {
+        tools.push({name,description:'Bridge fixture',input_schema:{type:'object',properties:{}}});
+        const result=await request(false);
+        assert.equal(result.stop_reason,'tool_use',JSON.stringify(result));
+        assert.equal(result.content.at(-1).name,name);
+        tools.pop();
     }
     const key=randomUUID();
     mkdirSync(join(dir,'prompts'));

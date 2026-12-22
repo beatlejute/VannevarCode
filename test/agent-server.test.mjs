@@ -52,6 +52,7 @@ process.env.VANNEVAR_RUNTIME_DIR = runtime;
 
 const {
     TOOLS,
+    prepare,
     callTool,
     handle,
     envForProfile,
@@ -129,6 +130,18 @@ async function main() {
     assert.strictEqual(out[0].error.code, -32601, 'unknown method → method not found');
 
     // --- list_profiles reports the endpoint each profile resolves to
+    const piEnv={VANNEVAR_PI_PROFILE:'pi:test',VANNEVAR_PI_MODEL:'exact/id',VANNEVAR_PI_ENDPOINT:'http://127.0.0.1:12345/pi/test/exact%2Fid',VANNEVAR_PI_AUTH:'fixture',VANNEVAR_PI_ROUTE:'test-key'};
+    Object.assign(process.env,piEnv);
+    assert.match(await callTool('list_profiles',{}),/pi:test.*exact\/id/);
+    const planned=await prepare({profile:'pi:test',prompt:'fixture'});
+    assert.equal(planned.model,'exact/id');assert.equal(planned.env.ANTHROPIC_AUTH_TOKEN,'fixture');
+    assert(planned.args.some(a=>a.includes('mcp__vannevar__progress')));
+    const inherited=envForProfile('pi:test',0);
+    assert.equal(inherited.ANTHROPIC_BASE_URL,piEnv.VANNEVAR_PI_ENDPOINT);
+    assert.equal(inherited.ANTHROPIC_CUSTOM_HEADERS,'X-Vannevar-Route: test-key');
+    assert.equal(envForProfile('claude',0).VANNEVAR_PI_AUTH,undefined);
+    await assert.rejects(callTool('run_agent',{profile:'pi:test',model:'wrong',prompt:'fixture'}),/pinned/);
+    for (const k of Object.keys(piEnv)) delete process.env[k];
     const listed = await callTool('list_profiles', {});
     assert.match(listed, /claude — Anthropic subscription/, 'an empty env means the subscription');
     assert.match(listed, /deepseek — api\.deepseek\.com/, 'a direct provider shows its host');

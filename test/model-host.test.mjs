@@ -158,9 +158,16 @@ try {
     send({...install,seq:86});await settle();assert.equal(progress().phase,'failed');
     vscode.window.showWarningMessage=async()=>undefined;
     send({...install,seq:87});await settle();assert.equal(progress().phase,'cancelled');
+    mkdirSync(join(runtime,'mcp'),{recursive:true});
+    writeFileSync(join(runtime,'mcp','agent-server.mjs'),'');
     const piOptions = {model:'stale',mcpServers:{workflow:{command:'native'}}};
     assert.match(host.envFor({}, undefined, piOptions, ctx2).ANTHROPIC_BASE_URL, /pi\/one\/second$/);
     assert.equal(piOptions.model, 'second');
+    const server=piOptions.mcpServers.vannevar;
+    assert.equal(server.args[0],join(runtime,'mcp','agent-server.mjs'));
+    assert.equal(server.env.VANNEVAR_PI_PROFILE,'pi:one');
+    assert.equal(server.env.VANNEVAR_PI_MODEL,'second');
+    assert(!piOptions.allowedTools?.includes('mcp__vannevar__run_agent'));
     assert.equal(piOptions.mcpServers.pi_workflow.command,'fixture');
     assert.equal(piOptions.mcpServers.workflow.command,'native');
     const channel=ctx2.manager.channels.get('other');

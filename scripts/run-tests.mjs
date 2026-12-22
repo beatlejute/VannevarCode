@@ -66,6 +66,8 @@ const testFiles = [
     'test/model-preferences.test.mjs',
     'test/model-picker.test.mjs',
     'test/model-host.test.mjs',
+    'test/pi-cli.test.mjs',
+    'test/pi-delegation.test.mjs',
     'test/pi-proxy.test.mjs',
     'test/pi-mcp.test.mjs',
     'test/pi-hooks.test.mjs',

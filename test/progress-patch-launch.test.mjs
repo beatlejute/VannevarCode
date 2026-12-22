@@ -9,6 +9,18 @@ const context = vm.createContext({ require, console });
 vm.runInContext(source.slice(source.indexOf('const HOST_REQUIRE'), source.indexOf('// Things the injected code drives')) +
     '\nglobalThis.patches = PATCHES;', context);
 const patch = context.patches.find(p => p.id === 'PATCH-HOST-ENV-FOR');
+const ahead=context.patches.find(p=>p.id==='PATCH-HOST-BOUND-LAUNCH');
+assert(ahead,'speculative launches must not bypass route confirmation');
+const manager=vm.runInNewContext(`({
+    async launchAhead(e,t){let n=this.launchInputs();if(n===void 0)return;this.startedChat=e;this.launchClaude(e)},
+    launchInputs(){return {}},launchClaude(e){this.confirmed=this.bound===e.channelId},
+    launch(e){this.bound=e.channelId;if(!this.startedChat)this.launchClaude(e)}
+})`.replace(ahead.find,ahead.replace));
+for(const resume of [undefined,'saved']) {
+    const req={channelId:'channel',resume};manager.confirmed=false;manager.bound=null;
+    await manager.launchAhead(req);assert.equal(manager.startedChat,undefined);
+    manager.launch(req);assert.equal(manager.confirmed,true);
+}
 
 // The SDK factory is a separate lexical scope, not part of the extension's launch method.
 const fixture = `

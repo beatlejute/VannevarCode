@@ -2,6 +2,36 @@
   "schemaVersion": "1.0",
   "patchPoints": [
     {
+      "id": "PATCH-HOST-BOUND-LAUNCH",
+      "targetFile": "extension.js",
+      "surface": "HOST",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-HOST-BOUND-LAUNCH-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Speculative chat launch before webview registration",
+          "moduleScope": null,
+          "preconditions": [
+            "Native preload supports skipping unavailable launch inputs"
+          ],
+          "postconditions": [
+            "Only the owning channel starts the chat process"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Route and session ownership must be known before spawning",
+          "anchorPattern": "async launchAhead\\([\\w$]+,[\\w$]+\\)\\{let ([\\w$]+)=this\\.launchInputs\\(\\);if\\(\\1===void 0\\)return;"
+        }
+      ]
+    },
+    {
       "id": "PATCH-HOST-SPAWN-CLAUDE",
       "targetFile": "extension.js",
       "surface": "HOST",

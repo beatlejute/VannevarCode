@@ -3,7 +3,7 @@ const fs=require('node:fs');
 const path=require('node:path');
 const {execFile}=require('node:child_process');
 const {projectAllowed}=require('./pi-mcp.cjs');
-const {resolveNode,resolvePiCli}=require('./pi-cli.cjs');
+const {piCommand}=require('./pi-cli.cjs');
 const npm=/^npm:((?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*)(?:@[a-zA-Z0-9][a-zA-Z0-9._-]*)?$/;
 function safe(file) {
     const stat=fs.lstatSync(file,{throwIfNoEntry:false});
@@ -82,9 +82,9 @@ function args(ctx,action,scope,source) {
     return [action,source,...(scope==='Project'?['--local']:[])];
 }
 function run(ctx,action,scope,source) {
-    const argv=args(ctx,action,scope,source);
-    return new Promise((resolve,reject)=>execFile(resolveNode(),[resolvePiCli(),...argv],{
-        cwd:scope==='Project'?ctx.cwd:ctx.agent,windowsHide:true,timeout:90000,env:{...process.env,ELECTRON_RUN_AS_NODE:'1',PI_SKIP_VERSION_CHECK:'1'}
+    const cmd=piCommand(args(ctx,action,scope,source));
+    return new Promise((resolve,reject)=>execFile(cmd.file,cmd.args,{
+        cwd:scope==='Project'?ctx.cwd:ctx.agent,windowsHide:true,timeout:90000,env:cmd.env
     },error=>error?reject(Error('Pi package operation failed. Check the package source and Pi CLI configuration.')):resolve()));
 }
 function packageUrl(name) {

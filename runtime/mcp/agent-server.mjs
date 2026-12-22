@@ -18,6 +18,11 @@ import os from 'node:os';
 import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import {createRequire} from 'node:module';
+function piCatalog() {
+    if (!process.env.VANNEVAR_AGENT_PI_ROOT) return [];
+    return createRequire(import.meta.url)('../pi-cli.cjs').listPiModels();
+}
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createProgressClient } from './progress-client.mjs';
@@ -130,7 +135,20 @@ function readProfile(name) {
     return readJson(path.join(PROFILES_DIR, `${name}.json`));
 }
 
+function activePi() {
+    const {VANNEVAR_PI_PROFILE:profile,VANNEVAR_PI_MODEL:model,VANNEVAR_PI_ENDPOINT:endpoint,
+        VANNEVAR_PI_AUTH:token,VANNEVAR_PI_ROUTE:route}=process.env;
+    if (!profile?.startsWith('pi:') || !model || !token || !route || !/^http:\/\/127\.0\.0\.1:\d+\/pi\//.test(endpoint || '')) return null;
+    if (new URL(endpoint).pathname!==`/pi/${encodeURIComponent(profile.slice(3))}/${encodeURIComponent(model)}`) return null;
+    return {profile,model,endpoint,token,route};
+}
 function profileEnv(name) {
+    if (name.startsWith('pi:')) {
+        const pi=activePi();
+        if (!pi || name!==pi.profile) throw Error('Pi route is no longer available.');
+        return {ANTHROPIC_BASE_URL:pi.endpoint,ANTHROPIC_AUTH_TOKEN:pi.token,
+            ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${pi.route}`,ENABLE_TOOL_SEARCH:'false'};
+    }
     const p = readProfile(name);
     return p && typeof p.env === 'object' && p.env ? p.env : {};
 }
@@ -200,15 +218,16 @@ function adapterUpstream(base) {
 // environment is the user's own and a profile with an empty env ("the Anthropic subscription")
 // should keep inheriting it. Here the ambient environment belongs to the *calling session's*
 // provider, so inheriting it would send the subscription profile out on DeepSeek's key.
-function envForProfile(profile, depth) {
+function envForProfile(profile, depth, independent=false) {
     const env = { ...process.env };
     for (const k of managedKeys()) delete env[k];
     for (const k of CREDENTIAL_KEYS) delete env[k];
     for (const k of SESSION_KEYS) delete env[k];
-    Object.assign(env, profileEnv(profile));
+    for (const k of ['VANNEVAR_PI_PROFILE','VANNEVAR_PI_MODEL','VANNEVAR_PI_ENDPOINT','VANNEVAR_PI_AUTH','VANNEVAR_PI_ROUTE']) delete env[k];
+    if (!independent) Object.assign(env, profileEnv(profile));
 
     // Without this the CLI routes even 127.0.0.1 through the corporate proxy and cannot connect
-    if (localProxyPort(profile)) {
+    if (!independent && localProxyPort(profile)) {
         const noProxy = '127.0.0.1,localhost';
         env.NO_PROXY = env.NO_PROXY ? `${env.NO_PROXY},${noProxy}` : noProxy;
         env.no_proxy = env.NO_PROXY;
@@ -264,8 +283,8 @@ async function closeDelegatedScope(scopeId) {
 // parent session capability is scrubbed, and the scope capability plus the broker endpoint,
 // protocol and scope id are handed over so a delegated run reports under its own scope
 // (PLAN-001 task 20).
-function envForChild(scope, profile, depth) {
-    const env = envForProfile(profile, depth);
+function envForChild(scope, profile, depth, independent) {
+    const env = envForProfile(profile, depth, independent);
     delete env.VANNEVAR_PROGRESS_CAP;
     delete env.VANNEVAR_PROGRESS_CAPABILITY;
     delete env.VANNEVAR_PROGRESS_SCOPE;
@@ -813,6 +832,7 @@ function formatTokens(totals) {
 }
 
 function isAnthropicProfile(profile) {
+    if (profile.startsWith('pi:')) return false;
     const base = profileEnv(profile).ANTHROPIC_BASE_URL || '';
     if (!base) return true; // the subscription profile
     try {
@@ -989,6 +1009,7 @@ function openRun(ctx, background) {
         owner: process.env.CLAUDE_CODE_SESSION_ID || null,
         description: ctx.description || null,
         background: Boolean(background),
+        cli: ctx.cli || (ctx.profile?.startsWith('pi:')?'pi':'claude'),
         profile: ctx.profile,
         model: ctx.model,
         resolvedModel: probeModel(ctx.env || {}, ctx.model),
@@ -1003,6 +1024,7 @@ function openRun(ctx, background) {
         attachments: ctx.attachments.map((file) => file.name),
         startedAt: Date.now(),
         finishedAt: null,
+        servedModel:null,
         state: 'running',
     });
     openRuns.add(id);
@@ -1025,7 +1047,10 @@ const running = new Set();
 // included). On Windows child.kill() is a TerminateProcess on that one pid, so those grandchildren
 // survive as orphans and keep spending the provider. taskkill /T walks the tree.
 function killTree(child) {
-    if (!child.pid) return;
+    if (!child.pid || child.exitCode!=null || child.signalCode!=null) return;
+    if (process.platform!=='win32' && child.vannevarGroup) {
+        try {process.kill(-child.pid,'SIGTERM');return;} catch {}
+    }
     if (process.platform === 'win32') {
         try {
             spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' }).on(
@@ -1285,7 +1310,7 @@ function agentArgsWithAttachments(args, directory) {
 
 async function prepare(params) {
     const depth = Number(process.env[DEPTH_VAR] || 0);
-    if (depth >= MAX_DEPTH)
+    if (!Number.isInteger(depth) || depth<0 || depth >= MAX_DEPTH)
         throw new Error(`delegation depth ${depth} reached the limit of ${MAX_DEPTH} — this run is already a delegated agent`);
 
     const prompt = String(params.prompt || '');
@@ -1295,7 +1320,16 @@ async function prepare(params) {
     const known = session ? lookupSession(session) : null;
 
     let profile = String(params.profile || '').trim();
+    if (params.cli!==undefined && !['claude','pi'].includes(params.cli)) throw Error('Unknown CLI.');
+    if (params.provider!==undefined) {
+        if (typeof params.provider!=='string' || !params.provider.trim() || !params.cli) throw Error('Specify CLI and provider together.');
+        const explicit=(params.cli==='pi'?'pi:':'')+params.provider.trim();
+        if (profile && profile!==explicit) throw Error('Provider and profile conflict.');
+        profile=explicit;
+    }
     if (!profile && known?.profile) profile = known.profile;
+    const cli=profile.startsWith('pi:')?'pi':'claude';
+    if (params.cli && params.cli!==cli) throw Error('CLI and profile conflict.');
     if (!profile)
         throw new Error(
             session
@@ -1303,9 +1337,11 @@ async function prepare(params) {
                 : 'profile is required',
         );
 
+    const pi=activePi();
     const available = listProfiles();
-    if (!available.includes(profile))
+    if (cli==='claude' && !available.includes(profile))
         throw new Error(`unknown profile "${profile}" — available: ${available.join(', ') || '(none)'}`);
+    if (cli==='pi' && session && !known) throw Error('Cannot resume an unknown Pi session.');
 
     // Continuing a session under a different provider replays one provider's history to another: it
     // works, it costs the whole transcript again, and it is never what was meant.
@@ -1326,9 +1362,17 @@ async function prepare(params) {
     const attachments = prepareAgentFiles(params.files, CHANNELS_DIR);
 
     const timeout = Math.min(Number(params.timeout_ms) || DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS);
-    const model = String(params.model || known?.model || DEFAULT_MODEL);
-
-    await ensureProxy(profile);
+    const pinned=pi && profile===pi.profile ? pi.model : null;
+    const model=String(params.model || known?.model || pinned || (cli==='pi'?'':DEFAULT_MODEL));
+    const independent=cli==='pi' && (!pinned || model!==pinned || !!params.effort || params.cli==='pi');
+    if (cli==='pi') {
+        if (!model || model.startsWith('-') || /[\s\x00-\x1f]/.test(model)) throw Error('Specify an exact Pi model ID.');
+        if (known?.model && model!==known.model) throw Error('Resumed Pi model conflict.');
+        if (independent) {
+            if (!process.env.VANNEVAR_AGENT_PI_ROOT) throw Error('No independent Pi route; active chat is pinned.');
+            if (!piCatalog().some(row=>'pi:'+row.provider===profile && row.models.includes(model))) throw Error('Pi provider or model unavailable.');
+        }
+    } else await ensureProxy(profile);
 
     const bin = resolveClaudeBinary();
     // A scope is minted per run attempt, not per session: two parallel run_agent calls, and a
@@ -1342,10 +1386,14 @@ async function prepare(params) {
         log('scope creation failed, continuing without semantic progress', { error: e && e.message });
         scopeId = null;
     }
-    const env = envForChild(scope, profile, depth);
+    const env = envForChild(scope, profile, depth, independent);
 
-    const refused = await preflight(env, model, profile);
-    if (refused) throw new Error(`the "${profile}" provider refused a test call, so the task was not started — ${refused}`);
+    // The Pi adapter verifies its live route and exact model before submitting a prompt.
+    const refused = cli==='pi' ? null : await preflight(env, model, profile);
+    if (refused) {
+        if (scopeId) await closeDelegatedScope(scopeId);
+        throw new Error(`the "${profile}" provider refused a test call, so the task was not started — ${refused}`);
+    }
 
     // The id is chosen here rather than read out of the result, which is what makes a run watchable
     // while it runs: the CLI writes <projects>/<slug>/<id>.jsonl under exactly this id, so the host
@@ -1362,7 +1410,7 @@ async function prepare(params) {
     env[PARENT_VAR] = liveSession;
 
     const args = ['-p', '--output-format', 'json', '--model', model, ...MODES[mode]];
-    if (params.effort) args.push('--effort', String(params.effort));
+    if (params.effort && cli!=='pi') args.push('--effort', String(params.effort));
     if (params.agent) args.push('--agent', String(params.agent));
     if (session) args.push('--resume', session);
     else args.push('--session-id', liveSession);
@@ -1374,6 +1422,7 @@ async function prepare(params) {
     return {
         profile,
         prompt,
+        cli,independent,effort:params.effort,
         promptPreview: prompt,
         attachments,
         description,
@@ -1468,7 +1517,27 @@ async function channelRequest(request) {
     return 'handed to the window, but no confirmation within 15s — check the channel is on';
 }
 
-async function execute(ctx, task) {
+async function execute(ctx,task) {
+    if (!ctx.independent) return executeAgent(ctx,task);
+    const controller=new AbortController();
+    if (task) task.controller=controller;
+    let close;
+    try {
+        const {startPiDelegate}=await import('./pi-delegate.mjs');
+        close=await startPiDelegate(ctx,controller.signal);
+        controller.signal.throwIfAborted();
+        return await executeAgent(ctx,task);
+    } catch (error) {
+        if (!close && ctx.scopeId) await closeDelegatedScope(ctx.scopeId);
+        if (!close && task?.stopped) throw Error('Pi delegate stopped before launch.');
+        throw error;
+    } finally {
+        close?.();
+        if (close) await close.closed;
+        if (task) task.controller=null;
+    }
+}
+async function executeAgent(ctx, task) {
     const { profile, mode, cwd, timeout, model, session, bin, env, scopeId, attemptId } = ctx;
     log('run', { profile, mode, model, session: session || null, cwd, depth: ctx.depth, background: !!task });
 
@@ -1479,7 +1548,8 @@ async function execute(ctx, task) {
     const run = openRun(ctx, Boolean(task));
     let child;
     try {
-        child = spawn(bin, args, { cwd, env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(bin, args, { cwd, env, detached:process.platform!=='win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        child.vannevarGroup=process.platform!=='win32';
     } catch (error) {
         if (staged.directory) fs.rmSync(staged.directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
         closeRun(run, 'failed', { error: error.message });
@@ -1602,7 +1672,7 @@ async function execute(ctx, task) {
     const servedModel = reported.length === 1 ? reported[0] : null;
     recordHealth(profile, { ok: !payload.is_error, model: servedModel, via: 'run' });
     recordBinding(payload.session_id, profile);
-    recordSession(payload.session_id, { profile, cwd, model, mode, turns: payload.num_turns ?? null });
+    recordSession(payload.session_id, { cli:ctx.cli, profile, cwd, model, mode, turns: payload.num_turns ?? null });
 
     // The id the CLI reports wins over the one that was asked for: --session-id is a request, and a
     // run that forked or was resumed can legitimately answer with another. Closing the wrong manifest
@@ -1611,6 +1681,7 @@ async function execute(ctx, task) {
     if (finalRun !== run) closeRun(run, 'done', { session: finalRun });
     closeRun(finalRun, payload.is_error ? 'failed' : 'done', {
         session: finalRun,
+        servedModel,
         turns: payload.num_turns ?? null,
         tokens: formatTokens(usageTotals(payload)),
     });
@@ -1661,6 +1732,7 @@ function forgetOldTasks() {
 function startTask(ctx) {
     const task = {
         id: `task_${++taskSeq}`,
+        cli: ctx.cli || (ctx.profile?.startsWith('pi:')?'pi':'claude'),
         profile: ctx.profile,
         model: ctx.model,
         resolvedModel: probeModel(ctx.env || {}, ctx.model),
@@ -1736,6 +1808,7 @@ function stopAgent(params) {
     if (!task) throw new Error(`unknown task "${id}"`);
     if (task.state !== 'running') return `${id} had already finished (${task.state}).`;
     task.stopped = true;
+    task.controller?.abort();
     if (task.child) killTree(task.child);
     return `${id} was stopped after ${span(Date.now() - task.startedAt)}.`;
 }
@@ -1818,14 +1891,16 @@ const TOOLS = [
     {
         name: 'run_agent',
         description:
-            "Run a Claude Code agent under ANOTHER provider profile and return its answer. Use this to delegate a self-contained task to a different provider (DeepSeek, GLM, Qwen, MiniMax, OpenAI, Codex, the Anthropic subscription) — a normal subagent cannot do this, because it always inherits this session's provider and credentials. A new run starts with no memory of this conversation. To pass a channel attachment, discover `download_attachment` with channel_tools, call it with channel_call, then pass its returned inbox path in `files`. Only files from a channel server inbox are accepted; the delegate receives them through Read, not embedded in the prompt. Pass `session` instead to continue an earlier delegated run, which keeps everything that run already knows.",
+            "Delegate via Claude Code or Pi with an independent CLI, provider and model. Use this to delegate a self-contained task to a different provider (DeepSeek, GLM, Qwen, MiniMax, OpenAI, Codex, the Anthropic subscription) — a normal subagent cannot do this, because it always inherits this session's provider and credentials. A new run starts with no memory of this conversation. To pass a channel attachment, discover `download_attachment` with channel_tools, call it with channel_call, then pass its returned inbox path in `files`. Only files from a channel server inbox are accepted; the delegate receives them through Read, not embedded in the prompt. Pass `session` instead to continue an earlier delegated run, which keeps everything that run already knows.",
         inputSchema: {
             type: 'object',
             properties: {
+                cli: {type:'string',enum:['claude','pi'],description:'Engine for this child, independent of the parent.'},
+                provider: {type:'string',description:'Provider name without the pi: prefix. Supply cli and provider together, or use profile.'},
                 profile: {
                     type: 'string',
                     description:
-                        'Profile name from ~/.claude/profiles — see list_profiles. Optional when `session` names a run this server started: that run’s own profile is reused.',
+                        'Use list_profiles for the exact profile. For the active pi: profile omit model and effort to inherit both. Optional when `session` names a run this server started: that run’s own profile is reused.',
                 },
                 prompt: {
                     type: 'string',
@@ -1854,7 +1929,7 @@ const TOOLS = [
                 model: {
                     type: 'string',
                     description:
-                        'Optional model. Prefer a family alias (sonnet, opus, haiku, fable), which the profile maps to its own model; a literal id is sent to the provider as-is. Default: sonnet.',
+                        'Pi: use the exact model ID from list_profiles. Claude: prefer a family alias (sonnet, opus, haiku, fable), which the profile maps to its own model; a literal id is sent to the provider as-is. Default: sonnet.',
                 },
                 effort: {
                     type: 'string',
@@ -1938,7 +2013,9 @@ async function callTool(name, args, metadata) {
     const params = args || {};
     if (name === 'list_profiles') {
         const names = listProfiles();
-        if (!names.length) return `No profiles found in ${PROFILES_DIR}`;
+        const pi=activePi();
+        const catalog=piCatalog();
+        if (!names.length && !pi && !catalog.length) return `No profiles found in ${PROFILES_DIR}`;
         if (params.probe)
             await Promise.all(
                 names.map(async (p) => {
@@ -1951,7 +2028,10 @@ async function callTool(name, args, metadata) {
             );
         const now = Date.now();
         const health = readJson(HEALTH_FILE) || {};
-        return names.map((p) => describeProfile(p, now, health)).join('\n');
+        const rows=names.map((p) => describeProfile(p, now, health));
+        for (const row of catalog) rows.push(`pi:${row.provider} · Pi · ${row.models.join(', ')}`);
+        if (pi) rows.push(`${pi.profile} · Pi · ${pi.model} (active chat, pinned model and thinking level)`);
+        return rows.join('\n');
     }
     if (name === 'channel_send') return channelSend(params);
     if (name === 'channel_tools') return JSON.stringify(await channelRequest({ operation: 'tools' }));

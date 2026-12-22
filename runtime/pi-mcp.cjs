@@ -66,6 +66,7 @@ function createPiMcp({agent,cwd,home,trusted}) {
             if (!c.cwd) return {type:'stdio',command,args,env};
             const dir=path.resolve(cwd || home,local(c.cwd));
             const node=require('./pi-cli.cjs').resolveNode();
+            if (node===process.execPath && process.versions.electron) env.ELECTRON_RUN_AS_NODE='1';
             return {type:'stdio',command:node,args:[__filename,dir,command,...args],env};
         }
         if (c.url && c.type!=='sse' && !c.auth && !c.bearerTokenEnvVar && /^https?:\/\//i.test(c.url)) return {type:'http',url:c.url,headers:map(c.headers)};

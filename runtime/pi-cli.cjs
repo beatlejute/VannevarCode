@@ -5,52 +5,89 @@ const path = require('node:path');
 const os = require('node:os');
 const {spawnSync} = require('node:child_process');
 
-function resolveNode() {
-    if (process.env.VANNEVAR_NODE_BIN && fs.existsSync(process.env.VANNEVAR_NODE_BIN)) return process.env.VANNEVAR_NODE_BIN;
-    const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    const names = process.platform === 'win32' ? ['node.exe', 'node'] : ['node'];
-    const candidates = [];
-    for (const dir of dirs) for (const name of names) candidates.push(path.join(dir, name));
-    candidates.push('C:/nvm4w/nodejs/node.exe', 'C:/Program Files/nodejs/node.exe', '/usr/local/bin/node', '/usr/bin/node');
-    for (const c of candidates) if (fs.existsSync(c)) return c;
+function searchDirs(env=process.env,platform=process.platform) {
+    const win=platform==='win32';
+    const home=(win?env.USERPROFILE:env.HOME)||os.homedir();
+    const dirs=(env.PATH||env.Path||'').split(win?';':':').map(d=>d.replace(/^"(.*)"$/,'$1'));
+    const add=(base,...parts)=>{if(base) dirs.push(path.join(base,...parts));};
+    add(env.NVM_BIN);add(env.PNPM_HOME);add(env.VOLTA_HOME,'bin');
+    const prefix=env.npm_config_prefix||env.NPM_CONFIG_PREFIX;
+    add(prefix,win?'':'bin');add(home,'.volta','bin');
+    if (win) {
+        add(env.NVM_SYMLINK);add(env.APPDATA||path.join(home,'AppData','Roaming'),'npm');
+        add(env.LOCALAPPDATA||path.join(home,'AppData','Local'),'pnpm');
+        add(env.ProgramFiles||'C:/Program Files','nodejs');add('C:/nvm4w/nodejs');
+    } else {
+        add(home,'.local','bin');add(home,'.npm-global','bin');add(home,'.local','share','pnpm');
+        if (platform==='darwin') {add(home,'Library','pnpm');add('/opt/homebrew/bin');}
+        add('/usr/local/bin');add('/usr/bin');
+        const versions=path.join(env.NVM_DIR||path.join(home,'.nvm'),'versions','node');
+        try {
+            const names=fs.readdirSync(versions).filter(n=>/^v\d+\.\d+\.\d+$/.test(n));
+            for (const v of names.sort((a,b)=>b.localeCompare(a,'en',{numeric:true}))) add(versions,v,'bin');
+        } catch { /* nvm is optional. */ }
+    }
+    return [...new Set(dirs.filter(d=>path.isAbsolute(d)))];
+}
+function fileExists(file,executable=false) {
+    try {
+        if (!path.isAbsolute(file) || !fs.statSync(file).isFile()) return false;
+        if (executable) fs.accessSync(file,fs.constants.X_OK);
+        return true;
+    } catch {return false;}
+}
+function resolveNode(env=process.env,platform=process.platform,near) {
+    if (env.VANNEVAR_NODE_BIN) {
+        if (!fileExists(env.VANNEVAR_NODE_BIN,true)) throw Error('Configured Node executable not found.');
+        return env.VANNEVAR_NODE_BIN;
+    }
+    for (const dir of [near,...searchDirs(env,platform)]) {
+        if (!dir) continue;
+        const file=path.join(dir,platform==='win32'?'node.exe':'node');
+        if (fileExists(file,true)) return file;
+    }
     return process.execPath;
 }
-
-function resolvePiCli() {
-    if (process.env.VANNEVAR_PI_BIN) {
-        const file=process.env.VANNEVAR_PI_BIN;
-        if (!path.isAbsolute(file) || !fs.statSync(file,{throwIfNoEntry:false})?.isFile()) throw Error('Configured Pi CLI not found.');
-        return file;
+function entry(file,platform) {
+    if (!fileExists(file)) return;
+    if (platform==='win32' && /\.(cmd|bat)$/i.test(file)) {
+        // Resolve npm and pnpm shims without evaluating batch code or interpolating arguments.
+        if (fs.statSync(file).size>65536) return;
+        const text=fs.readFileSync(file,'utf8');
+        const match=/%(?:~dp0|dp0%)[\\/]?([^"%\r\n]*?\.[cm]?js)"/i.exec(text);
+        if (!match) return;
+        const target=path.resolve(path.dirname(file),match[1].replace(/\\/g,'/'));
+        return fileExists(target)?target:undefined;
     }
-    const dirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
-    const shimNames = process.platform === 'win32' ? ['pi.cmd', 'pi.bat', 'pi.exe'] : ['pi'];
-    for (const dir of dirs) {
-        for (const shim of shimNames) {
-            const p = path.join(dir, shim);
-            if (!path.isAbsolute(dir) || !fs.statSync(p,{throwIfNoEntry:false})?.isFile()) continue;
-            if (shim.endsWith('.cmd') || shim.endsWith('.bat')) {
-                try {
-                    const text = fs.readFileSync(p, 'utf8');
-                    const m = text.match(/%dp0%\\([^"%]+\.js)/i) || text.match(/node_modules[\\/]([^"%]+\.js)/i);
-                    if (m) {
-                        const rel = m[1].startsWith('node_modules') ? m[1] : path.join('node_modules', m[1]);
-                        const candidate = path.join(dir, rel);
-                        if (fs.existsSync(candidate)) return candidate;
-                    }
-                    const direct = path.join(dir, 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js');
-                    if (fs.existsSync(direct)) return direct;
-                } catch {}
-                continue;
-            }
-            return p;
-        }
+    if (/\.[cm]?js$/i.test(file)) return file;
+    if (!fileExists(file,true)) return;
+    if (platform==='win32') return /\.exe$/i.test(file)?file:undefined;
+    const real=fs.realpathSync(file);
+    return /\.[cm]?js$/i.test(real)?real:file;
+}
+function locate(env,platform) {
+    if (env.VANNEVAR_PI_BIN) {
+        const file=entry(env.VANNEVAR_PI_BIN,platform);
+        if (!file) throw Error('Configured Pi CLI not found or unsupported.');
+        return {file,dir:path.dirname(env.VANNEVAR_PI_BIN)};
     }
-    const candidates = [
-        path.join(os.homedir(), 'AppData', 'Roaming', 'npm', 'node_modules', '@earendil-works', 'pi-coding-agent', 'dist', 'bundle', 'cli.js'),
-        'C:/nvm4w/nodejs/node_modules/@earendil-works/pi-coding-agent/dist/bundle/cli.js',
-    ];
-    for (const c of candidates) if (fs.existsSync(c)) return c;
+    const names=platform==='win32'?['pi.exe','pi.cmd','pi.bat']:['pi'];
+    for (const dir of searchDirs(env,platform)) for (const name of names) {
+        const file=entry(path.join(dir,name),platform);
+        if (file) return {file,dir};
+    }
     throw Error('Pi CLI not found. Install Pi or select Claude Code.');
+}
+function resolvePiCli() {return locate(process.env,process.platform).file;}
+function piCommand(args,env=process.env,platform=process.platform) {
+    const {file,dir}=locate(env,platform);
+    const js=/\.[cm]?js$/i.test(file);
+    const node=resolveNode(env,platform,dir);
+    const childEnv={...env,PI_SKIP_VERSION_CHECK:'1'};
+    const key=platform==='win32' && !env.PATH && env.Path?'Path':'PATH';
+    childEnv[key]=[path.dirname(node),dir,env[key]].filter(Boolean).join(platform==='win32'?';':':');
+    if (js && node===process.execPath && process.versions.electron) childEnv.ELECTRON_RUN_AS_NODE='1';
+    return {file:js?node:file,args:js?[file,...args]:args,env:childEnv};
 }
 
 function parseModels(text) {
@@ -76,13 +113,12 @@ function parseModels(text) {
 
 function listPiModels() {
     try {
-        const cli = resolvePiCli();
-        const node = resolveNode();
-        const result = spawnSync(node, [cli, '--list-models'], {
+        const cmd=piCommand(['--list-models']);
+        const result = spawnSync(cmd.file,cmd.args, {
             encoding: 'utf8',
             timeout: 20000,
             windowsHide: true,
-            env: {...process.env, PI_OFFLINE: '1', PI_SKIP_VERSION_CHECK: '1'},
+            env: {...cmd.env, PI_OFFLINE: '1'},
         });
         if (result.status !== 0) return [];
         return parseModels(result.stdout);
@@ -91,4 +127,4 @@ function listPiModels() {
     }
 }
 
-module.exports = {resolveNode, resolvePiCli, listPiModels, parseModels};
+module.exports = {piCommand,searchDirs,resolveNode, resolvePiCli, listPiModels, parseModels};

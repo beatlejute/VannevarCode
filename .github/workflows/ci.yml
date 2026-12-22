@@ -32,3 +32,43 @@ jobs:
 
       - name: Pack
         run: node scripts/build-vsix.mjs
+
+  cli-integration:
+    permissions:
+      contents: read
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-15, macos-15-intel]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: npm ci
+      - name: Test launcher, permissions, routing, plugins, MCP and progress
+        shell: bash
+        run: node --test test/pi-*.test.mjs test/model-host.test.mjs test/model-picker.test.mjs test/agent-server.test.mjs test/progress-launch.test.mjs test/progress-security.test.mjs
+      - name: Install pinned CLIs outside the checkout
+        shell: bash
+        run: npm install --prefix "$RUNNER_TEMP/cli-tools" --no-audit --no-fund @earendil-works/pi-coding-agent@1.5.0 @anthropic-ai/claude-code@2.1.347
+      - name: Exercise both CLIs with an isolated loopback provider
+        shell: bash
+        run: |
+          node --input-type=module <<'NODE'
+          import {join,delimiter} from 'node:path';
+          import {execFileSync} from 'node:child_process';
+          import cli from './runtime/pi-cli.cjs';
+          const modules=join(process.env.RUNNER_TEMP,'cli-tools','node_modules');
+          process.env.PATH=join(modules,'.bin')+delimiter+process.env.PATH;
+          const pi=cli.piCommand(['--version']);
+          execFileSync(pi.file,pi.args,{env:pi.env,stdio:'inherit'});
+          const claude=join(modules,'@anthropic-ai','claude-code','bin','claude.exe');
+          execFileSync(claude,['--version'],{stdio:'inherit'});
+          execFileSync(process.execPath,['test/pi-rpc-local.mjs',claude],{stdio:'inherit',timeout:300000});
+          NODE
+      - run: node scripts/build-vsix.mjs

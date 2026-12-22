@@ -10,6 +10,7 @@ import {randomUUID} from 'node:crypto';
 const dir = mkdtempSync(join(tmpdir(), 'pi-test-'));
 const fixture = join(dir,'fake.cjs');
 writeFileSync(fixture, `
+const tools=JSON.parse(require('node:fs').readFileSync(process.env.VANNEVAR_TOOL_FILE,'utf8'));
 const send = value => console.log(JSON.stringify(value));
 const text = delta => send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta}});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -34,6 +35,11 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             send({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'400: {"message":"Provider returned error","metadata":{"raw":"DEGRADED function cannot be invoked"}}'}});
             return send({type:'agent_settled'});
         }
+        if (cmd.message.includes('bridge-probe')) {
+            if (tools.length!==1) process.exit(4);
+            send({type:'message_end',message:{role:'assistant',content:[{type:'toolCall',name:tools[0].name,arguments:{probe:true}}]}});
+            return send({type:'agent_settled'});
+        }
         if (!cmd.images?.length) return text(String(process.pid));
         if (!cmd.message.includes('A'.repeat(65000)) || !cmd.message.includes('B'.repeat(32000)) ||
             cmd.images.length!==2 || cmd.images[1].mimeType!=='image/png' || cmd.images[0].data!=='YWJj') process.exit(2);
@@ -52,6 +58,12 @@ try {
     const body = JSON.stringify({stream:true,messages:[{role:'user',content:'test'}]});
     const request = {method:'POST',body};
     assert.equal((await fetch(url,request)).status,401);
+    for (const name of ['mcp__vannevar__progress','mcp__vannevar__run_agent','mcp__vannevar__check_agent','mcp__vannevar__stop_agent','Agent']) {
+        const res=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({
+            messages:[{role:'user',content:'bridge-probe'}],tools:[{name,input_schema:{type:'object'}}]})});
+        const response=await res.json();assert.equal(response.stop_reason,'tool_use');
+        assert.equal(response.content.at(-1).name,name);assert.deepEqual(response.content.at(-1).input,{probe:true});
+    }
     for (const stream of [true,false]) {
         const failure=await fetch(url.replace('/test/',stream?'/streamfail/':'/jsonfail/'),{method:'POST',headers:{authorization:'Bearer '+token},
             body:JSON.stringify({stream,messages:[{role:'user',content:'degraded-test'}]})});
@@ -76,6 +88,8 @@ try {
     assert.equal(confirmed.level,'max');assert.deepEqual(confirmed.levels,['low','high','max']);
     const missing=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+token,'x-vannevar-route':'tab2'},body:JSON.stringify({messages:[{role:'user',content:'level-test'}]})});
     assert.equal(missing.status,400);
+    const stale=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+token,'x-vannevar-route':'expired'},body:JSON.stringify({thinking:{type:'disabled'},messages:[{role:'user',content:'level-test'}]})});
+    assert.equal(stale.status,400);
     const second=once(child,'message',{signal:AbortSignal.timeout(3000)});
     child.send({type:'effort',key:'tab2',provider:'test',model:'model',level:'low',seq:1});
     assert.equal((await second)[0].level,'low');

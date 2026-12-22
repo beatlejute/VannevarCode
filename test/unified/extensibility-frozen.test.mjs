@@ -182,7 +182,11 @@ test('EXT_FROZEN-07 UI/Store/Broker/Supervisor/Channels hashes equal frozen inve
             const actual = [];
             const mismatches = [];
             for (const [rel, expected] of Object.entries(inventory.files)) {
-                const bytes = readFileSync(path.join(REPO_ROOT, rel));
+                // A checkout can translate line endings. Match the exact frozen bytes in either convention.
+                const raw = readFileSync(path.join(REPO_ROOT, rel));
+                const lf = raw.toString('utf8').replace(/\r\n/g, '\n');
+                const bytes = [raw, Buffer.from(lf), Buffer.from(lf.replace(/\n/g, '\r\n'))]
+                    .find(candidate => candidate.length === expected.bytes && sha256(candidate) === expected.sha256) || raw;
                 const actualSha = sha256(bytes);
                 actual.push([rel, {group: expected.group, bytes: bytes.length, sha256: actualSha}]);
                 if (actualSha !== expected.sha256 || bytes.length !== expected.bytes) mismatches.push({file: rel, expected: expected.sha256, actual: actualSha});
