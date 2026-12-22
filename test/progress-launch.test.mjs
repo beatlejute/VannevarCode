@@ -244,10 +244,13 @@ try {
     const piPage=loadPage(pi.webview,pi.sent);
     piPage.mount({id:piOpts.sessionId,busy:{value:true},subagentTasks:new Map(),messages:{value:[{type:'user',uuid:'pi-user',content:[{content:{type:'text',text:'Pi progress'}}]}]}});
     const server=spawn(tool.command,tool.args,{env:{...tool.env,HOME:home,USERPROFILE:home,SystemRoot:process.env.SystemRoot},stdio:['pipe','pipe','pipe']});
-    let response='';server.stdout.on('data',chunk=>response+=chunk);
+    let response='',serverError='';server.stdout.on('data',chunk=>response+=chunk);server.stderr.on('data',chunk=>serverError+=chunk);
     const answer=new Promise((resolve,reject)=>{
-        const timer=setTimeout(()=>reject(Error('MCP progress timed out: '+response)),7000);
-        server.on('error',reject);server.stdout.on('data',()=>{if(response.includes('\n')) {clearTimeout(timer);resolve();}});
+        const timer=setTimeout(()=>reject(Error('MCP progress timed out: '+response+' '+serverError.slice(-300))),20000);
+        const fail=error=>{clearTimeout(timer);reject(error);};
+        server.once('error',fail);
+        server.once('exit',(code,signal)=>{if(!response.includes('\n')) fail(Error('MCP progress exited '+code+' '+signal+' '+serverError.slice(-300)));});
+        server.stdout.on('data',()=>{if(response.includes('\n')) {clearTimeout(timer);resolve();}});
     });
     try {
         server.stdin.write(JSON.stringify({jsonrpc:'2.0',id:1,method:'tools/call',params:{name:'progress',arguments:{done:0,total:3,plan:['one','two','three']}}})+'\n');

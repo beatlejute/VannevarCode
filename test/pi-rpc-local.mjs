@@ -3,13 +3,13 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {createServer} from 'node:http';
 import hooksApi from '../runtime/pi-hooks.cjs';
-import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync} from 'node:fs';
+import {mkdirSync,mkdtempSync,readFileSync,writeFileSync,existsSync,rmSync,realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {randomUUID} from 'node:crypto';
 import assert from 'node:assert/strict';
-const dir=mkdtempSync(join(tmpdir(),'pi-rpc-'));
+const dir=realpathSync(mkdtempSync(join(tmpdir(),'pi-rpc-')));
 const png='iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR4nO3NsQkAAAgDsJ7u5/YKByGQPcnOLYFAIBAIBAKBQPAlKOxJ/Ez2fsvNAAAAAElFTkSuQmCC';
 let expansionSeen=false, calls=0, image=false, offered=false;
 const provider=createServer(async(req,res)=>{
