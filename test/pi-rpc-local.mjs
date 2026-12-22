@@ -139,7 +139,8 @@ try {
             '--output-format','json','--tools','Read,Write,Edit','--allowedTools','Read','-p',mode==='degraded'?'degraded-probe':mode==='slash'?'[Pi command] /demo value':'Edit probe.txt'],{cwd:dir,env,timeout:30000});
         proc.stdin.end();let out='',err='';proc.stdout.on('data',b=>out+=b);proc.stderr.on('data',b=>err+=b);
         const [code]=await once(proc,'close');
-        console.log({mode,code,calls,offered,written:readFileSync(join(dir,'probe.txt'),'utf8')==='after',error:err.slice(0,150)});
+        const parsed=JSON.parse(out);
+        console.log(`mode:${mode} code:${code} calls:${calls} offered:${offered} written:${readFileSync(join(dir,'probe.txt'),'utf8')==='after'} error:${(err||'').trim().slice(0,300).replace(/\s+/g,' ')} subtype:${parsed.subtype||''} is_error:${!!parsed.is_error} result:${typeof parsed.result==='string'?parsed.result.slice(0,300).replace(/\s+/g,' '):''}`);
         if(mode==='slash'){assert.equal(code,0);assert(expansionSeen);continue;}
         if (mode==='degraded') {
             assert.equal(code,1);assert.match(out,/DEGRADED/);assert.equal(calls,1);
