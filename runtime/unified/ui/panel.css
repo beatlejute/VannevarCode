@@ -1,0 +1,8 @@
+:root { color-scheme: light dark; font-family: var(--vscode-font-family, sans-serif); }
+body { margin: 0; color: var(--vscode-foreground, CanvasText); background: var(--vscode-editor-background, Canvas); }
+main { padding: 12px; display: grid; gap: 12px; }
+button, [role="button"] { font: inherit; }
+[hidden] { display: none !important; }
+section { border: 1px solid var(--vscode-panel-border, #bbb); border-radius: 6px; padding: 10px; margin: 8px 0; }
+button { margin: 4px 6px 4px 0; padding: 4px 10px; }
+pre { white-space: pre-wrap; }

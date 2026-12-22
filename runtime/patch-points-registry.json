@@ -219,6 +219,426 @@
       ]
     },
     {
+      "id": "PATCH-WEBVIEW-MEMORY-SESSION",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-MEMORY-SESSION-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Memory and Instructions session",
+          "moduleScope": null,
+          "preconditions": [
+            "Native memory dialog present"
+          ],
+          "postconditions": [
+            "Memory and Instructions follow the current CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use the active chat instruction sources",
+          "anchorPattern": "function ([\\w$]+)\\(\\{kind:[\\w$]+,load:[\\w$]+,onOpenFile:[\\w$]+,onOpenMemory:[\\w$]+,onReadMemory:[\\w$]+,onSaveMemory:[\\w$]+,onDeleteMemory:[\\w$]+,onOpenFolder:[\\w$]+,onOpenUrl:[\\w$]+,onSetSetting:[\\w$]+,onClose:[\\w$]+\\}\\)\\{[\\s\\S]{1,5800}?([\\w$]+)=([\\w$]+)===\"memory\"\\?\"Memory\":\"Instructions\";if\\([\\w$]+!==null\\)return ([\\w$]+)\\("
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-MEMORY-LABELS",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-MEMORY-LABELS-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Memory and Instructions labels",
+          "moduleScope": null,
+          "preconditions": [
+            "Native memory dialog present"
+          ],
+          "postconditions": [
+            "Memory and Instructions follow the current CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use the active chat instruction sources",
+          "anchorPattern": "id:\"memory\",label:\"Memory\",description:\"View and manage what Claude remembers about this project\"[\\s\\S]{1,180}?id:\"instructions\",label:\"Instructions\",description:\"Edit CLAUDE.md files\""
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-SLASH-SESSION",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-SLASH-SESSION-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Slash command browser",
+          "moduleScope": null,
+          "preconditions": [
+            "Native slash command registry present"
+          ],
+          "postconditions": [
+            "Slash commands follow the current CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Route Slash command browser through the active chat",
+          "anchorPattern": "function ([\\w$]+)\\(\\{commandRegistry:[\\w$]+,onSelect:[\\w$]+,onClose:[\\w$]+,skills:[\\w$]+,skillsFirst:[\\w$]+=!1\\}\\)\\{let\\[[\\w$]+,[\\w$]+\\]=([\\w$]+)\\(\"\"\\)[\\s\\S]{1,250}?\\.current=[\\w$]+,([\\w$]+)\\(\\(\\)=>\\{[\\s\\S]{1,2400}?return ([\\w$]+)\\(([\\w$]+),\\{title:\"Slash commands\",[\\s\\S]{1,310}?children:\\[[\\w$]+\\(([\\w$]+),\\{value:[\\s\\S]{1,310}?:[\\w$]+\\(([\\w$]+),\\{commands:[\\s\\S]{1,160}?filter\\(\\([\\w$]+\\)=>([\\w$]+)\\(\\["
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-SLASH-LIST",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-SLASH-LIST-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Slash command list",
+          "moduleScope": null,
+          "preconditions": [
+            "Native slash command registry present"
+          ],
+          "postconditions": [
+            "Slash commands follow the current CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Route Slash command list through the active chat",
+          "anchorPattern": "let ([\\w$]+)=([\\w$]+)\\.drawnClaudeConfig\\.value\\?\\.commands\\?\\?\\[\\];(?=[\\w$]+\\([\\w$]+\\.commandRegistry,\\1,)"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-SLASH-SECTIONS",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-SLASH-SECTIONS-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Slash menu section filtering",
+          "moduleScope": null,
+          "preconditions": [
+            "Native command menu present"
+          ],
+          "postconditions": [
+            "Pi hides Claude-only slash actions"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Filter independent editor actions in the slash menu",
+          "anchorPattern": "\\.withoutHelpRow\\(([\\w$]+\\([\\w$]+,[\\w$]+,[\\w$]+\\))\\):\\1(?=,\\[[\\w$,]+\\]\\))"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-SLASH-SUBMIT",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-SLASH-SUBMIT-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Slash command submit",
+          "moduleScope": null,
+          "preconditions": [
+            "Native slash command registry present"
+          ],
+          "postconditions": [
+            "Slash commands follow the current CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Route Slash command submit through the active chat",
+          "anchorPattern": "([\\w$]+)=([\\w$]+)\\.trim\\(\\),([\\w$]+)=\\1\\.startsWith\\(\"\\/\"\\)&&![\\w$]+\\(\\1\\);if\\(\\3\\)\\{let [\\w$]+=[\\w$]+\\(\\1,\\{advertised:"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-PLUGINS-SESSION",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-PLUGINS-SESSION-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Manage Plugins dialog",
+          "moduleScope": null,
+          "preconditions": [
+            "Native plugin manager present"
+          ],
+          "postconditions": [
+            "Plugin tabs open on the current CLI without switching the chat"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Keep Pi packages separate from Claude marketplaces",
+          "anchorPattern": "function ([\\w$]+)\\(\\{context:[\\w$]+,operations:[\\w$]+,onClose:[\\w$]+,onRestartNeeded:[\\w$]+\\}\\)\\{[\\w$]+\\(\\);let\\[[\\w$]+,[\\w$]+\\]=([\\w$]+)\\(\"plugins\"\\),[\\s\\S]{1,180}?;([\\w$]+)\\(\\(\\)=>\\{[\\s\\S]{1,48000}?children:([\\w$]+)\\(\"div\",\\{className:([\\w$]+)\\.dialog,[\\s\\S]{1,600}?\"Manage Plugins\"[\\s\\S]{1,400}?null\\]\\}\\),[\\s\\S]{1,2100}?\\.content,[\\s\\S]{1,260}?\\):[\\w$]+\\(\\)\\}\\),"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-HOOKS-TABS",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-HOOKS-TABS-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Hooks dialog with session listing and editor",
+          "moduleScope": null,
+          "preconditions": [
+            "Native hook dialog present"
+          ],
+          "postconditions": [
+            "Hooks tab follows the selected CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use the existing Hooks dialog for both CLIs",
+          "anchorPattern": "function ([\\w$]+)\\(\\{context:[\\w$]+,claudeSettings:[\\w$]+,refreshClaudeSettings:[\\w$]+,getHooksListing:[\\w$]+,editHook:[\\w$]+,openFile:[\\w$]+,onClose:([\\w$]+)\\}\\)\\{let\\[[\\w$]+,[\\w$]+\\]=([\\w$]+)\\(\\{kind:\"list\"\\}\\)[\\s\\S]{1,650}?([\\w$]+)\\(\\(\\)=>\\{let [\\w$]+=!1;[\\s\\S]{1,4300}?return ([\\w$]+)\\(([\\w$]+),\\{title:\"Hooks\",onClose:([\\w$]+)\\?[\\s\\S]{1,430}?children:\\[[\\s\\S]{1,550}?className:([\\w$]+)\\.warningBanner"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-MCP-TABS",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-MCP-TABS-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "MCP server list",
+          "moduleScope": null,
+          "preconditions": [
+            "Native MCP dialog present"
+          ],
+          "postconditions": [
+            "MCP operations follow the selected CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Reuse the native MCP server list for Pi",
+          "anchorPattern": "function ([\\w$]+)\\(\\{context:([\\w$]+),operations:([\\w$]+),onClose:[\\w$]+,initialServer:([\\w$]+)\\}\\)\\{let\\[[\\w$]+,[\\w$]+\\]=([\\w$]+)\\(\\[\\]\\)[\\s\\S]{1,23000}?title:\"MCP servers\",onClose:[\\w$]+,[^{}]{0,100}children:\\[[\\s\\S]{1,13500}?children:\"Learn more about MCP\"[\\s\\S]{1,950}?\\}var ([\\w$]+)=[\\w$]+\\(\\1\\);"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-MCP-FORM",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-MCP-FORM-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "MCP server add form",
+          "moduleScope": null,
+          "preconditions": [
+            "Native MCP dialog present"
+          ],
+          "postconditions": [
+            "MCP operations follow the selected CLI"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Reuse the native MCP server add form for Pi",
+          "anchorPattern": "function [\\w$]+\\(\\{onSubmit:[\\w$]+,onBack:[\\w$]+,onBusyChange:[\\w$]+,isWindows:[\\w$]+\\}\\)\\{[\\s\\S]{1,6500}?label:\"Scope\",options:[\\w$]+,[\\s\\S]{1,600}?children:\"Saved to \\.mcp\\.json[^\"\\n]+\""
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-EFFORT-FOOTER",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-EFFORT-FOOTER-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "composer effort controls",
+          "moduleScope": null,
+          "preconditions": [
+            "Native effort controls are present"
+          ],
+          "postconditions": [
+            "Pi uses the supported controls for its model"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use native composer effort controls with Pi capabilities",
+          "anchorPattern": "([\\w$]+)=([\\w$]+)\\.modelSelection\\.value\\?[\\w$]+\\([\\w$]+,\\2\\.modelSelection\\.value\\):void 0;if\\(\\1\\?\\.supportsEffort\\)[^;]{1,500}\\.setUltracode\\([\\w$]+\\)\\}"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-EFFORT-MENU",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-EFFORT-MENU-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "effort command registration",
+          "moduleScope": null,
+          "preconditions": [
+            "Native effort controls are present"
+          ],
+          "postconditions": [
+            "Pi uses the supported controls for its model"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use native effort command registration with Pi capabilities",
+          "anchorPattern": "([\\w$]+)=[\\w$]+\\([\\w$]+,([\\w$]+)\\.modelSelection\\.value\\);if\\(!\\2\\.modelSelection\\.value\\|\\|!\\1\\?\\.supportsEffort\\)\\{[\\s\\S]{1,1050}?\\.setEffortLevel\\([\\w$]+\\[[\\w$]+\\]\\)"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-ULTRACODE",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-ULTRACODE-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "Ultracode availability check",
+          "moduleScope": null,
+          "preconditions": [
+            "Native effort controls are present"
+          ],
+          "postconditions": [
+            "Pi uses the supported controls for its model"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use native Ultracode availability check with Pi capabilities",
+          "anchorPattern": "if\\(![\\w$]+\\([\\w$]+,([\\w$]+)\\.modelSelection\\.value\\)\\?\\.supportsEffort\\|\\|!\\1\\.ultracodeAvailable\\.value\\)\\{[^}]{1,160}unregisterAction\\(\"ultracode\"\\)[^}]*\\}[\\s\\S]{1,420}?\\.setUltracode\\(![\\w$]+\\)"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-WEBVIEW-EFFORT-LABELS",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": false,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-WEBVIEW-EFFORT-LABELS-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "effort level labels",
+          "moduleScope": null,
+          "preconditions": [
+            "Native effort controls are present"
+          ],
+          "postconditions": [
+            "Pi uses the supported controls for its model"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Use native effort level labels with Pi capabilities",
+          "anchorPattern": "\\{low:\"Low\",medium:\"Medium\",high:\"High\",xhigh:\"Extra high\",max:\"Max\"\\}(?=,[\\w$]+=\"Ultracode\")"
+        }
+      ]
+    },
+    {
       "id": "PATCH-WEBVIEW-MODEL-PILL",
       "targetFile": "webview/index.js",
       "surface": "WEBVIEW",

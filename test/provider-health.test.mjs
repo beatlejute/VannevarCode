@@ -472,7 +472,8 @@ assert.equal(sideLink.textContent, '2 down');
 assert.equal(sideLink.getAttribute('data-ccx-down'), '1');
 
 // 3. One row per profile, the same painter as the overlay.
-const sideRows = side.children[1].children;
+assert.match(side.children[1].className, /ccx-prov-tabs/);
+const sideRows = side.children[2].children;
 assert.deepEqual(sideRows.map((r) => r.children[0].children[1].textContent), ['claude', 'codex', 'glm', 'minimax']);
 assert.deepEqual(sideRows.map((r) => r.getAttribute('data-ccx-prov')), ['unknown', 'ok', 'failed', 'silent']);
 

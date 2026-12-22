@@ -796,7 +796,7 @@ async function main() {
     rmSync(HOST_HOME, { recursive: true, force: true });
     const state = globalThis.__ccxState;
     if (state) {
-        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher']) state[key]?.close();
+        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher', 'piHealthWatcher', 'modelWatcher', 'piBindingsWatcher', 'cliWatcher']) state[key]?.close();
         clearTimeout(state.agentRunsTimer);
     }
     console.log(`\n${cases.length - failures.length}/${cases.length} session capability lifecycle cases passed`);

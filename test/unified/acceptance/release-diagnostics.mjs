@@ -1,0 +1,6 @@
+import assert from 'node:assert/strict';
+import {getDiagnosticsCases} from '../helpers/p11-diagnostics.mjs';
+import {createIsolatedRoot, identitySources, runAcceptance, sourceOf, verifyEvidence} from '../helpers/evidence.mjs';
+const isolation=createIsolatedRoot('release-diagnostics'), TASK='RELEASE_DIAGNOSTICS', CASES=getDiagnosticsCases(), IDS=CASES.map((_,i)=>`${TASK}-${String(i+1).padStart(2,'0')}`), MODULE='runtime/unified/services/diagnostics.mjs', FIXTURE='test/unified/fixtures/diagnostics/source.mjs', HELPER='test/unified/helpers/p11-diagnostics.mjs', SELF='test/unified/acceptance/release-diagnostics.mjs', SOURCE_PATHS=[MODULE,FIXTURE,HELPER,SELF];
+const caseSpecs=CASES.map((c,i)=>({id:IDS[i],expected:c.expected,method:c.method,source:{id:IDS[i],...sourceOf([MODULE,FIXTURE,HELPER])},run:c.run}));
+if(process.argv.includes('--verify')){try{const r=verifyEvidence({task:TASK,ids:IDS,sources:SOURCE_PATHS});console.log(JSON.stringify({task:r.task,conclusion:r.conclusion}));}catch(e){console.error(e.message);process.exit(1);}}else{await runAcceptance({task:TASK,caseSpecs,identity:identitySources(SOURCE_PATHS),isolationFactory(){return{root:isolation.root,before:{},cleanup(){return isolation.cleanup();},after(){return{};}};}});}

@@ -93,9 +93,9 @@ try {
     assert.ok(messages.some((message) => message.payload?.changedScopes?.[binding.scopeId]?.done === 1));
     const source = readFileSync(new URL('../runtime/webview.js', import.meta.url), 'utf8');
     const start = source.indexOf('    function nativeMeta(');
-    const end = source.indexOf('    function runMeta(', start);
+    const end = source.indexOf('    function agentModel(', start);
     const nativeMeta = vm.runInNewContext('(' + source.slice(start, end).trim() + ')', {
-        nativeScopes: snapshot.nativeScopes, scopeSemantic: snapshot.semanticByScope,
+        childRoutes: new Map(), nativeScopes: snapshot.nativeScopes, scopeSemantic: snapshot.semanticByScope,
         nativeSemanticStatus: snapshot.nativeSemanticStatus, nativeGenerations: new Map(),
         span: () => 'elapsed', progressSessionId: () => opts.sessionId, sessionObj: {},
     });
@@ -113,7 +113,7 @@ try {
     host?.closeProgressBroker();
     const state = globalThis.__ccxState;
     if (state) {
-        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher']) state[key]?.close();
+        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher', 'piHealthWatcher', 'modelWatcher', 'piBindingsWatcher', 'cliWatcher']) state[key]?.close();
         for (const timer of state.pollTimers?.values?.() || []) clearInterval(timer);
     }
     rmSync(home, { recursive: true, force: true });

@@ -251,7 +251,7 @@ try {
     host?.closeProgressBroker();
     const state = globalThis.__ccxState;
     if (state) {
-        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher']) state[key]?.close();
+        for (const key of ['extensionsWatcher', 'agentRunsWatcher', 'settingsWatcher', 'bindingsWatcher', 'defaultWatcher', 'profilesWatcher', 'healthWatcher', 'piHealthWatcher', 'modelWatcher', 'piBindingsWatcher', 'cliWatcher']) state[key]?.close();
         clearTimeout(state.agentRunsTimer);
     }
     rmSync(home, { recursive: true, force: true });

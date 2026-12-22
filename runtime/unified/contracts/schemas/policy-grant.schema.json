@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/policy-grant.schema.json",
+  "title": "PolicyGrant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schemaVersion", "grantId", "issuerRef", "policyRef", "scope", "appliesTo", "duration", "createdAt", "delegable"],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "grantId": {"type": "string", "minLength": 1},
+    "issuerRef": {"type": "string", "minLength": 1},
+    "policyRef": {"$ref": "#/$defs/policyRef"},
+    "scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "scopeId", "policyRefs", "entries"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "scopeId": {"type": "string", "minLength": 1},
+        "policyRefs": {"type": "array", "items": {"$ref": "#/$defs/policyRef"}},
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["capability", "constraints"],
+            "properties": {
+              "capability": {"enum": ["file.read", "file.write", "file.edit", "process.execute", "mcp.call", "agent.delegate"]},
+              "constraints": {"type": "object"}
+            }
+          }
+        }
+      }
+    },
+    "appliesTo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["workspaceScopeId"],
+      "properties": {
+        "workspaceScopeId": {"type": "string", "minLength": 1},
+        "logicalSessionId": {"type": "string", "minLength": 1}
+      }
+    },
+    "duration": {"enum": ["session", "workspace"]},
+    "createdAt": {"type": "string", "format": "date-time"},
+    "expiresAt": {"type": "string", "format": "date-time"},
+    "revokedAt": {"type": "string", "format": "date-time"},
+    "delegable": {"type": "boolean"}
+  },
+  "$defs": {
+    "policyRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "revision", "digest"],
+      "properties": {
+        "id": {"type": "string", "minLength": 1},
+        "revision": {"type": "integer", "minimum": 0},
+        "digest": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

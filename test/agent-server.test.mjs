@@ -329,6 +329,9 @@ async function main() {
     // The probe must name the model the run will use: a quota spent on one model while another
     // still answers would otherwise pass the probe and die on a timeout anyway
     assert.strictEqual(probed.model, 'cheap-model', 'the haiku alias resolves through the profile');
+    reply.body = JSON.stringify({model:'unexpected'});
+    assert.match(await preflight(providerEnv,'haiku'),/cheap-model.*unexpected/);
+    reply.body = '{}';
     await preflight(providerEnv, 'opus');
     assert.strictEqual(probed.model, 'expensive-model', 'the opus alias resolves to the opus model, not the cheapest one');
     await preflight(providerEnv, 'some-literal-id');

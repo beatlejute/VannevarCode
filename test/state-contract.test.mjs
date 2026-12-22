@@ -12,8 +12,8 @@ import path from 'node:path';
 import assert from 'node:assert';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const host = readFileSync(path.join(ROOT, 'runtime', 'host.js'), 'utf8');
-const page = readFileSync(path.join(ROOT, 'runtime', 'webview.js'), 'utf8');
+const host = readFileSync(path.join(ROOT, 'runtime', 'host.js'), 'utf8').replace(/\r\n/g, '\n');
+const page = readFileSync(path.join(ROOT, 'runtime', 'webview.js'), 'utf8').replace(/\r\n/g, '\n');
 
 function slice(source, from, to, what) {
     const start = source.indexOf(from);

@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/canonical-event.schema.json",
+  "title": "CanonicalEvent",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion", "type", "workspaceScopeId", "logicalSessionId", "seq", "ownerEpoch",
+    "purpose", "visibility", "timestamp", "correlationId", "contentPolicy", "payload"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "type": {"type": "string", "pattern": "^[a-z][a-z0-9_.-]{0,127}$"},
+    "workspaceScopeId": {"type": "string", "minLength": 1},
+    "logicalSessionId": {"type": "string", "minLength": 1},
+    "seq": {"type": "integer", "minimum": 1},
+    "ownerEpoch": {"type": "integer", "minimum": 0},
+    "segmentId": {"type": "string", "minLength": 1},
+    "runtimeId": {"type": "string", "minLength": 1},
+    "engineId": {"type": "string", "minLength": 1},
+    "adapterId": {"type": "string", "minLength": 1},
+    "generation": {"type": "integer", "minimum": 0},
+    "runId": {"type": "string", "minLength": 1},
+    "agentId": {"type": "string", "minLength": 1},
+    "operationId": {"type": "string", "minLength": 1},
+    "purpose": {"enum": ["user", "channel", "delegate", "handoff", "system"]},
+    "visibility": {"enum": ["conversation", "activity", "internal"]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "correlationId": {"type": "string", "minLength": 1},
+    "causationId": {"type": "string", "minLength": 1},
+    "contentPolicy": {"enum": ["original", "redacted", "reference"]},
+    "payload": {}
+  }
+}

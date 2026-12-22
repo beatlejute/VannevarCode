@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src vscode-resource: 'unsafe-inline'; script-src vscode-resource:; img-src vscode-resource: data:;">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vannevar Code</title>
+  <link rel="stylesheet" href="./panel.css">
+</head>
+<body>
+  <main id="root" data-unified-panel="composer">
+    <header><h1>Vannevar Code</h1></header>
+    <section id="composer" aria-label="Composer"></section>
+    <section id="history" aria-label="History"></section>
+    <section id="permissions" aria-label="Permissions"></section>
+    <section id="maintenance" aria-label="Maintenance"></section>
+    <section id="diagnostics" aria-label="Diagnostics"></section>
+  </main>
+  <script type="module" src="./panel.mjs"></script>
+</body>
+</html>

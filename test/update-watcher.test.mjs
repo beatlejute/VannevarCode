@@ -127,7 +127,7 @@ function closeWatchers() {
         'bindingsWatcher',
         'defaultWatcher',
         'profilesWatcher',
-        'healthWatcher',
+        'healthWatcher', 'piHealthWatcher', 'modelWatcher', 'piBindingsWatcher', 'cliWatcher',
     ])
         try {
             state[key]?.close();

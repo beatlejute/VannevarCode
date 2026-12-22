@@ -1,0 +1,57 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/delivery.schema.json",
+  "title": "DeliveryAndQueueContracts",
+  "$defs": {
+    "plannedDelivery": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "attemptId", "kind", "logicalSessionId", "agentId", "segmentId", "ownerEpoch", "runtimeId", "generation", "runId", "purpose", "sourceRefs", "queueItemRef"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "attemptId": {"type": "string", "minLength": 1},
+        "kind": {"enum": ["prompt", "native_continue"]},
+        "logicalSessionId": {"type": "string", "minLength": 1},
+        "agentId": {"type": "string", "minLength": 1},
+        "segmentId": {"type": "string", "minLength": 1},
+        "ownerEpoch": {"type": "integer", "minimum": 0},
+        "runtimeId": {"type": "string", "minLength": 1},
+        "generation": {"type": "integer", "minimum": 0},
+        "runId": {"type": "string", "minLength": 1},
+        "purpose": {"enum": ["user", "channel", "delegate", "handoff", "system"]},
+        "sourceRefs": {"type": "array", "minItems": 1, "items": {"$ref": "event-ref.schema.json"}},
+        "queueItemRef": {"oneOf": [{"$ref": "event-ref.schema.json"}, {"type": "null"}]},
+        "projectionRef": {"$ref": "event-ref.schema.json"},
+        "deliveryCut": {"$ref": "event-ref.schema.json"},
+        "nativeLoadRef": {"$ref": "event-ref.schema.json"},
+        "nativeContinuationRef": {"$ref": "event-ref.schema.json"}
+      }
+    },
+    "queueItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["inputId", "state", "currentAttemptId", "stateRevision"],
+      "properties": {
+        "inputId": {"type": "string", "minLength": 1},
+        "state": {"enum": ["queued", "in_flight", "delivery_unknown", "delivered", "user_declined"]},
+        "currentAttemptId": {"type": ["string", "null"]},
+        "stateRevision": {"$ref": "event-ref.schema.json"}
+      }
+    },
+    "nativeLoadDescriptor": {
+      "type": "object",
+      "description": "Passive load metadata; it is not a delivery attempt and creates no run.",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "launchReservationRef", "sourceStateRef", "configDigest", "nativeOwnershipKey", "method", "nativeCursor"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "launchReservationRef": {"$ref": "event-ref.schema.json"},
+        "sourceStateRef": {"$ref": "event-ref.schema.json"},
+        "configDigest": {"type": "string", "minLength": 1},
+        "nativeOwnershipKey": {"type": "object"},
+        "method": {"type": "object"},
+        "nativeCursor": {"type": ["object", "null"]}
+      }
+    }
+  }
+}

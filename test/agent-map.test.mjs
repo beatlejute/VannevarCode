@@ -353,8 +353,8 @@ const old = entry('ccx:toolu_old');
 assert.equal(old.status, 'finished', 'a call with no run left is built from its result');
 assert.equal(old.result, 'the old answer', "the answer, without the server's report under it");
 assert.equal(old.ccxSession, '12345678-aaaa-bbbb-cccc-1234567890ab', 'the report still names the transcript');
-assert.equal(old.model, 'opus');
-assert.equal(old.description, 'gemini · opus · an old question', 'without a manifest the row keeps the model from the call');
+assert.equal(old.model, 'requested: opus');
+assert.equal(old.description, 'gemini · requested: opus · an old question', 'without a manifest the row keeps the model from the call');
 
 // Nothing changed, nothing written: a write re-renders, and a re-render is the next pass.
 const before = writes;
@@ -388,9 +388,9 @@ assert.match(entry('ccx:toolu_live').error, /time ran out/);
 
 // Before the first answer only the requested model is known; an unknown model is left out.
 fromHost({ type: 'ccx:agentRuns', runs: [{ ...liveRun, servedModel: undefined }] });
-assert.equal(entry('ccx:toolu_live').description, 'deepseek · sonnet · Review host');
+assert.equal(entry('ccx:toolu_live').description, 'deepseek · requested: sonnet · Review host');
 fromHost({ type: 'ccx:agentRuns', runs: [] });
-assert.equal(entry('ccx:toolu_live').description, 'deepseek · Review host');
+assert.equal(entry('ccx:toolu_live').description, 'deepseek · ? · Review host');
 
 // A visible call to a child run must claim the manifest before the tree fallback places it.
 const savedMessages = messages.value;
@@ -523,7 +523,7 @@ assert.equal(pageWindow.__ccx.callTime(0), undefined);
 assert.equal(pageWindow.__ccx.callTime('yesterday'), undefined, 'and anything that is not a timestamp is ignored');
 assert.notEqual(pageWindow.__ccx.callTime(yesterday.getTime()), clockOf(yesterday), 'a date is never dropped for a run that is not today’s');
 
-const patcher = readFileSync(new URL('../runtime/apply-patch.mjs', import.meta.url), 'utf8');
+const patcher = readFileSync(new URL('../runtime/apply-patch.mjs', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 assert.ok(/callTime: callTime/.test(readFileSync(new URL('../runtime/webview.js', import.meta.url), 'utf8')), 'window.__ccx must expose it');
 assert.ok(/callTime\(\$\{agent\}\.startTime\)/.test(patcher), 'the stock row must ask for the time it was called with');
 assert.ok(

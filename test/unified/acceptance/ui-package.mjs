@@ -1,0 +1,6 @@
+import assert from 'node:assert/strict';
+import {getPackageCases} from '../helpers/p01-package-fixtures.mjs';
+import {createIsolatedRoot, identitySources, runAcceptance, sourceOf, verifyEvidence} from '../helpers/evidence.mjs';
+const isolation=createIsolatedRoot('ui-package'), CASES=getPackageCases(isolation.root), IDS=CASES.map((_,i)=>`ui_package-${String(i+1).padStart(2,'0')}`), MODULE='scripts/build-vsix.mjs', MODULE2='runtime/unified/bootstrap.cjs', MODULE3='runtime/unified/ui/panel.html', HELPER='test/unified/helpers/p01-package-fixtures.mjs', SELF='test/unified/acceptance/ui-package.mjs', SOURCE_PATHS=[MODULE,MODULE2,MODULE3,HELPER,SELF];
+const caseSpecs=CASES.map((c,i)=>({id:IDS[i],expected:c.expected,method:c.method,source:{id:IDS[i],...sourceOf([MODULE,MODULE2,MODULE3,HELPER])},run:c.run}));
+if(process.argv.includes('--verify')){try{const r=verifyEvidence({task:'ui_package',ids:IDS,sources:SOURCE_PATHS});console.log(JSON.stringify({task:r.task,conclusion:r.conclusion}));}catch(e){console.error(e.message);process.exit(1);}}else{await runAcceptance({task:'ui_package',caseSpecs,identity:identitySources(SOURCE_PATHS),isolationFactory(){return{root:isolation.root,before:{},cleanup(){return isolation.cleanup();},after(){return{};}};}});}

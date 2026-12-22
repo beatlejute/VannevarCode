@@ -553,6 +553,13 @@ async function preflight(env, requestedModel, profile) {
         return null;
     }
     if (verdict.status >= 200 && verdict.status < 300) {
+        let reported;
+        try { reported = JSON.parse(verdict.body).model; } catch {}
+        if (typeof reported === 'string' && reported && reported.replace(/\[1m\]$/i,'').toLowerCase() !== model.toLowerCase()) {
+            const message = `Model mismatch: requested ${model}, provider reported ${reported}`;
+            recordHealth(profile,{ok:false,model:reported,message});
+            return message;
+        }
         recordHealth(profile, { ok: true, model });
         return null;
     }
@@ -984,6 +991,7 @@ function openRun(ctx, background) {
         background: Boolean(background),
         profile: ctx.profile,
         model: ctx.model,
+        resolvedModel: probeModel(ctx.env || {}, ctx.model),
         mode: ctx.mode,
         cwd: ctx.cwd,
         depth: ctx.depth,
@@ -1590,7 +1598,8 @@ async function execute(ctx, task) {
     // health row saying `sonnet` for a codex endpoint reads as a misconfigured profile. Preflight
     // records the served id, so a run has to as well — falling back to the alias only when the result
     // carries no per-model usage at all.
-    const servedModel = usageTotals(payload).perModel.map((r) => r.model).filter(Boolean)[0] || model;
+    const reported = usageTotals(payload).perModel.map((r) => r.model).filter(Boolean);
+    const servedModel = reported.length === 1 ? reported[0] : null;
     recordHealth(profile, { ok: !payload.is_error, model: servedModel, via: 'run' });
     recordBinding(payload.session_id, profile);
     recordSession(payload.session_id, { profile, cwd, model, mode, turns: payload.num_turns ?? null });
@@ -1654,6 +1663,7 @@ function startTask(ctx) {
         id: `task_${++taskSeq}`,
         profile: ctx.profile,
         model: ctx.model,
+        resolvedModel: probeModel(ctx.env || {}, ctx.model),
         mode: ctx.mode,
         summary: ctx.prompt.replace(/\s+/g, ' ').trim().slice(0, 70),
         state: 'running',

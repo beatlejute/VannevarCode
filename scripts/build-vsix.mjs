@@ -87,6 +87,9 @@ export function zip(files) {
 // Every extension a file in the package can have. An extension missing from this map is served with no
 // content type at all, which the gallery rejects on upload — so the list is the packer's file filter too.
 const CONTENT_TYPES = {
+    html: 'text/html',
+    css: 'text/css',
+    svg: 'image/svg+xml',
     json: 'application/json',
     js: 'application/javascript',
     mjs: 'application/javascript',
@@ -94,6 +97,7 @@ const CONTENT_TYPES = {
     md: 'text/markdown',
     png: 'image/png',
     jpg: 'image/jpeg',
+    node: 'application/octet-stream',
     vsixmanifest: 'text/xml',
     txt: 'text/plain',
 };
@@ -194,7 +198,7 @@ function walk(root, rel, out) {
     }
 }
 
-export function shippedFiles(root) {
+export function shippedFiles(root, {testBuild = false} = {}) {
     const names = [];
     for (const item of SHIPPED) {
         if (item.dir) {
@@ -204,13 +208,37 @@ export function shippedFiles(root) {
         if (existsSync(path.join(root, item.file))) names.push(item.file);
         else if (!item.optional) throw Error(`missing ${item.file}`);
     }
-    const files = names.map((name) => ({ name, data: readFileSync(path.join(root, name)) }));
+    const files = names.filter(name => testBuild || !name.startsWith('runtime/unified/')).map((name) => ({ name, data: readFileSync(path.join(root, name)) }));
     const visited = new Set();
     function shipDependencies(manifestFile) {
         const pkg = JSON.parse(readFileSync(manifestFile, 'utf8'));
         const require = createRequire(manifestFile);
-        for (const dependency of Object.keys(pkg.dependencies || {})) {
-            const manifest = require.resolve(`${dependency}/package.json`);
+        const required = Object.keys(pkg.dependencies || {}).map((name) => ({ name, optional: false }));
+        if (testBuild && pkg.devDependencies?.koffi && manifestFile === path.join(root,'package.json')) required.push({name:'koffi'});
+        const optional = Object.keys(pkg.optionalDependencies || {}).map((name) => ({ name, optional: true }));
+        for (const { name, optional: isOptional } of [...required, ...optional]) {
+            let manifest;
+            try {
+                manifest = require.resolve(`${name}/package.json`);
+            } catch (error) {
+                try {
+                    let directory = path.dirname(require.resolve(name));
+                    while (directory !== path.dirname(directory)) {
+                        const candidate = path.join(directory, 'package.json');
+                        if (existsSync(candidate) && JSON.parse(readFileSync(candidate, 'utf8')).name === name) {
+                            manifest = candidate;
+                            break;
+                        }
+                        directory = path.dirname(directory);
+                    }
+                } catch {
+                    manifest = undefined;
+                }
+                if (!manifest) {
+                    if (isOptional) continue;
+                    throw error;
+                }
+            }
             if (visited.has(manifest)) continue;
             visited.add(manifest);
             const directory = path.dirname(manifest);
@@ -221,8 +249,9 @@ export function shippedFiles(root) {
             for (const entry of entries) {
                 files.push({ name: `runtime/node_modules/${relative}/${entry}`, data: readFileSync(path.join(directory, entry)) });
             }
-            if (existsSync(path.join(directory, 'LICENSE'))) {
-                files.push({ name: `runtime/node_modules/${relative}/LICENSE.txt`, data: readFileSync(path.join(directory, 'LICENSE')) });
+            const licenseFile = ['LICENSE', 'LICENSE.txt'].find((candidate) => existsSync(path.join(directory, candidate)));
+            if (licenseFile && !entries.includes('LICENSE.txt')) {
+                files.push({ name: `runtime/node_modules/${relative}/LICENSE.txt`, data: readFileSync(path.join(directory, licenseFile)) });
             }
             shipDependencies(manifest);
         }
@@ -230,6 +259,25 @@ export function shippedFiles(root) {
     // Runtime is copied as a unit to ~/.claude/vannevar, so dependencies must live inside it.
     shipDependencies(path.join(root, 'package.json'));
     return files;
+}
+
+// Test-build registration is injected only by test packaging; normal releases never include it.
+export function testRegistrationFiles(root) {
+    const fixtureRel = 'test/unified/fixtures/third-engine/index.mjs';
+    const fixturePath = path.join(root, fixtureRel);
+    if (!existsSync(fixturePath)) return [];
+    return [
+        { name: 'runtime/unified/adapters/test-build-registration.json', data: Buffer.from(JSON.stringify({registration: 'test-build-only', engineId: 'test/third', fixture: fixtureRel}), 'utf8') },
+        { name: fixtureRel, data: readFileSync(fixturePath) },
+    ];
+}
+
+export function inventoryForBuild(root, {testBuild = false} = {}) {
+    const files = testBuild ? [...shippedFiles(root, {testBuild}), ...testRegistrationFiles(root)] : shippedFiles(root);
+    return {
+        mode: testBuild ? 'test-build' : 'normal-release',
+        files: files.map((file) => ({name: file.name, bytes: file.data.length})).sort((a, b) => a.name.localeCompare(b.name)),
+    };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === path.resolve(process.argv[1])) {

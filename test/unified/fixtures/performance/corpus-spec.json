@@ -1,0 +1,31 @@
+{
+  "schema": "vannevar-performance-corpus-spec/v1",
+  "version": 1,
+  "seeds": {
+    "small": 424242,
+    "normal": 515151,
+    "refHeavy": 626262
+  },
+  "small": {
+    "sessions": 3,
+    "eventsPerSession": 10000,
+    "sessionBytes": 52428800,
+    "restoreBindings": 5,
+    "visiblePanels": 1,
+    "eventBatchSize": 20,
+    "safePadBytes": 4096,
+    "inlineBlobCount": 2
+  },
+  "normal": {
+    "targetBytes": 1073741824,
+    "eventsPerFrame": 1
+  },
+  "refHeavy": {
+    "targetBytes": 1073741824,
+    "historicalAcquisitions": 10000,
+    "completedAttempts": 100000,
+    "maxActiveInputs": 64,
+    "activeInputs": 8,
+    "blobCount": 32
+  }
+}

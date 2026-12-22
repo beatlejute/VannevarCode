@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "provider": "vannevar-win-locks",
+  "apiVersion": 1,
+  "nativeAddon": {
+    "package": "koffi",
+    "license": "MIT",
+    "api": "node-api",
+    "loadPath": "runtime/node_modules/koffi/index.cjs",
+    "optionalBinaryPackage": "@koromix/koffi-win32-x64",
+    "nativeExtension": ".node",
+    "supportedPlatforms": ["win32"],
+    "supportedArchitectures": ["x64"]
+  },
+  "packaging": {
+    "shippedUnder": "runtime/node_modules",
+    "requiredContentTypes": ["js", "json", "node"],
+    "licenseFiles": [
+      "runtime/node_modules/koffi/LICENSE.txt"
+    ]
+  }
+}

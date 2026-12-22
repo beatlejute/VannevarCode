@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/provider-binding.schema.json",
+  "title": "ProviderBindingGuard",
+  "description": "Bounded canonical registry guard, at most 16384 UTF-8 bytes; never contains a growing array of EventRefs.",
+  "type": "object",
+  "additionalProperties": false,
+  "maxEncodedBytes": 16384,
+  "required": [
+    "schemaVersion", "installBinding", "hostAuthority", "providerControlRootId",
+    "initializationOperationId", "initializationOwnerInstanceId", "revision"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "installBinding": {"type": "string", "minLength": 1},
+    "hostAuthority": {"type": "string", "minLength": 1},
+    "providerControlRootId": {"type": "string", "minLength": 1},
+    "initializationOperationId": {"type": "string", "minLength": 1},
+    "initializationOwnerInstanceId": {"type": "string", "minLength": 1},
+    "revision": {"type": "integer", "minimum": 0}
+  }
+}

@@ -1,0 +1,149 @@
+{
+  "schema": "vannevar-unified-frozen-inventory/v1",
+  "platformAdapterApiVersion": {
+    "major": 1,
+    "minor": 0
+  },
+  "revision": "7744b71eaf7575a24d4c3f4717687d346aba3b8a6f784749c6d3053f81eff25b",
+  "files": {
+    "runtime/unified/core/ui-model.mjs": {
+      "group": "ui",
+      "bytes": 18398,
+      "sha256": "a2032c5e23d734071a2d95985d4d913813f982ddcafc8b52a51805470b95a651"
+    },
+    "runtime/unified/core/journal.mjs": {
+      "group": "store",
+      "bytes": 30919,
+      "sha256": "5ad7fd26041e11d0400adc749bf135410990db6c74038644b6dab7453489fd75"
+    },
+    "runtime/unified/core/store.mjs": {
+      "group": "store",
+      "bytes": 29451,
+      "sha256": "471243d86ea5881b8a7698d0a3336444f9781f4d64f382a5983605438cbf93c2"
+    },
+    "runtime/unified/core/transactions.mjs": {
+      "group": "store",
+      "bytes": 13600,
+      "sha256": "d245e03cb2f5a0a751f3a578dc726002a0ca55c151a41eb69376f0b2c50312c8"
+    },
+    "runtime/unified/core/mapping.mjs": {
+      "group": "store",
+      "bytes": 21445,
+      "sha256": "845dc4dc00ba5805db64f2970b6fbbcb07f00be4c7e0fcf0251b06cff64897ae"
+    },
+    "runtime/unified/core/storage.mjs": {
+      "group": "store",
+      "bytes": 16144,
+      "sha256": "0078b29d50e693de50794dd6f4cfa1bb8de73c5a2ab6bfcf4c1f00fb2447a303"
+    },
+    "runtime/unified/core/preflight.mjs": {
+      "group": "store",
+      "bytes": 8532,
+      "sha256": "120362044592dbfe9e4d223d8712b0e1057f69eb3f835aaedbede021f1f20460"
+    },
+    "runtime/unified/core/upgrade.mjs": {
+      "group": "store",
+      "bytes": 14785,
+      "sha256": "3750cf9040065aec8dd3100e01b7af5722b917acaa81af83aee5afed3e7d4fa2"
+    },
+    "runtime/unified/core/bundle.mjs": {
+      "group": "store",
+      "bytes": 19541,
+      "sha256": "2009fab6def53e468a79ece6ca597a283545c750ae8e7f75853268b884e32965"
+    },
+    "runtime/unified/core/provider-binding.mjs": {
+      "group": "store",
+      "bytes": 12630,
+      "sha256": "d401b15aa0b8e5c2b96bb25c689706e008833f6a8e66d6e4551b253fbc03504d"
+    },
+    "runtime/unified/core/retirement.mjs": {
+      "group": "store",
+      "bytes": 12658,
+      "sha256": "b69f78088609192b68352ce5c210c45d18e7af22a8dd02636d448de1a3397dd0"
+    },
+    "runtime/unified/core/maintenance.mjs": {
+      "group": "store",
+      "bytes": 6629,
+      "sha256": "866e34db82bfd1fb1e33601e215ea3547e316cfb285be99563c4c8e3f5845865"
+    },
+    "runtime/unified/core/launch.mjs": {
+      "group": "store",
+      "bytes": 11029,
+      "sha256": "a7297ffc7f1214a584a2ee26456e48a58187d85cfd561c3e88f991af6695f45b"
+    },
+    "runtime/unified/core/settlement.mjs": {
+      "group": "store",
+      "bytes": 11988,
+      "sha256": "7c851ca55133799c4015de7cc13403a581a12e88c615a2fa28c3a4d3414497e8"
+    },
+    "runtime/unified/core/switch-transaction.mjs": {
+      "group": "store",
+      "bytes": 8574,
+      "sha256": "8ba43dacb8acb45b5c7e75b7343f7c0e07067324afb4e53c4953bb9c8ec69951"
+    },
+    "runtime/unified/services/receipt-storage.mjs": {
+      "group": "store",
+      "bytes": 20421,
+      "sha256": "289a4be09ccdbc3514f3597762ff909b21ad29f404908ef564099345d554c1f3"
+    },
+    "runtime/unified/services/provider-control.mjs": {
+      "group": "store",
+      "bytes": 46979,
+      "sha256": "a302fb025aba0881bd49a1219d0070000251744ff6e35f9f3a74f0be859f7ec7"
+    },
+    "runtime/unified/core/permissions.mjs": {
+      "group": "broker",
+      "bytes": 31678,
+      "sha256": "22d928f2226e800e1a34c948498b2a394d6a098664db2e05c83629ebcfe146a6"
+    },
+    "runtime/unified/core/delegation.mjs": {
+      "group": "supervisor",
+      "bytes": 14034,
+      "sha256": "38c41fd918f56acd62ec1f5306dbaf40f4263049ace11909d0ce52cb169c14a8"
+    },
+    "runtime/unified/services/channels/index.mjs": {
+      "group": "channels",
+      "bytes": 15087,
+      "sha256": "c55e5ee5f9e78bf0562384f517e3d64a1175084e38f2c57c57eccc59d71d6f13"
+    },
+    "runtime/unified/services/legacy-history/index.mjs": {
+      "group": "channels",
+      "bytes": 11862,
+      "sha256": "5d558b7bf2fb72562d2bf917f582384e077aa110efe9580c980e328e4edfef84"
+    },
+    "runtime/unified/core/registry.mjs": {
+      "group": "contracts",
+      "bytes": 18676,
+      "sha256": "ed4114569d9c4a860cdf8294f948aba5ca450d6420b6cef268384bc29efebeec"
+    },
+    "runtime/unified/core/canonical.mjs": {
+      "group": "contracts",
+      "bytes": 2471,
+      "sha256": "f87885cdfc5d698cd2c46c0ac88976718d404bbb4d24d7338000200d692827f8"
+    },
+    "runtime/unified/core/isolation.mjs": {
+      "group": "contracts",
+      "bytes": 8293,
+      "sha256": "67c05c982e96760c8af21fc1f54b3ccc70976866a4b47c69227f5feea15e7a50"
+    },
+    "runtime/unified/core/input-queue.mjs": {
+      "group": "contracts",
+      "bytes": 11689,
+      "sha256": "44e2689aa6fd099ed46a45bc14c446440460759abed199d7bdb6298ac2663e19"
+    },
+    "runtime/unified/core/projection.mjs": {
+      "group": "contracts",
+      "bytes": 4826,
+      "sha256": "016bdc9eda40c4d2d7a23ef0af14b66356f34641a5034f203de4f0045bf1adbd"
+    },
+    "runtime/unified/contracts/index.mjs": {
+      "group": "contracts",
+      "bytes": 49847,
+      "sha256": "35b376b15365441759ed86b706b7da023839a252e41be1c1a72900788621a1a2"
+    }
+  },
+  "adapterAllowList": [
+    "runtime/unified/adapters/",
+    "test/unified/fixtures/third-engine/"
+  ]
+}

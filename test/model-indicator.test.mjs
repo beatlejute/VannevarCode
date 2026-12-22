@@ -231,7 +231,7 @@ const CODEX_MODELS = { opus: 'gpt-6.1-sol', sonnet: 'gpt-6-luna', haiku: 'gpt-6-
         const stockRender = vm.runInNewContext(patched + ';render', { drawn });
         assert.equal(stockRender(session, false).label, 'gpt-6.1-sol[1m]', 'without the runtime the stock label remains available');
         let catalogOpens = 0;
-        const render = vm.runInNewContext(patched + ';render', { drawn, __ccx: { openModelPicker: () => { catalogOpens++; }, modelLabel: (stock, currentSession) => {
+        const render = vm.runInNewContext(patched + ';render', { drawn, __ccx: { openModelPicker: () => { catalogOpens++; }, modelPillLabel: (stock, currentSession) => {
             assert.equal(currentSession, session, 'the composer passes its own session');
             return page.modelLabel(stock);
         } } });

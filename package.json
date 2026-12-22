@@ -4,7 +4,35 @@
     "description": "Per-tab API provider switching for the Claude Code extension: Anthropic, DeepSeek, OpenAI, Gemini, OpenRouter, Ollama, a ChatGPT subscription — switched from the command menu, per tab.",
     "publisher": "beatlejute",
     "version": "2.1.347",
-    "verifiedAgainst": ["2.1.347", "2.1.345", "2.1.333", "2.1.332", "2.1.330", "2.1.322", "2.1.319", "2.1.316", "2.1.314", "2.1.312", "2.1.296", "2.1.294", "2.1.293", "2.1.292", "2.1.291", "2.1.289", "2.1.288", "2.1.287", "2.1.286", "2.1.285", "2.1.284", "2.1.283", "2.1.282", "2.1.280", "2.1.278", "2.1.276", "2.1.274"],
+    "verifiedAgainst": [
+        "2.1.347",
+        "2.1.345",
+        "2.1.333",
+        "2.1.332",
+        "2.1.330",
+        "2.1.322",
+        "2.1.319",
+        "2.1.316",
+        "2.1.314",
+        "2.1.312",
+        "2.1.296",
+        "2.1.294",
+        "2.1.293",
+        "2.1.292",
+        "2.1.291",
+        "2.1.289",
+        "2.1.288",
+        "2.1.287",
+        "2.1.286",
+        "2.1.285",
+        "2.1.284",
+        "2.1.283",
+        "2.1.282",
+        "2.1.280",
+        "2.1.278",
+        "2.1.276",
+        "2.1.274"
+    ],
     "license": "LicenseRef-MITNC-1.0",
     "icon": "images/icon.png",
     "repository": {
@@ -18,21 +46,59 @@
         "vscode": "^1.85.0",
         "node": ">=18"
     },
-    "extensionKind": ["workspace", "ui"],
-    "activationEvents": ["onStartupFinished"],
+    "extensionKind": [
+        "workspace",
+        "ui"
+    ],
+    "activationEvents": [
+        "onStartupFinished"
+    ],
     "main": "./extension.js",
-    "categories": ["Other"],
-    "keywords": ["claude-code", "provider", "openai", "gemini", "deepseek", "proxy"],
+    "categories": [
+        "Other"
+    ],
+    "keywords": [
+        "claude-code",
+        "provider",
+        "openai",
+        "gemini",
+        "deepseek",
+        "proxy"
+    ],
     "contributes": {
         "commands": [
-            { "command": "vannevar.applyPatch", "title": "Vannevar: Apply patch to Claude Code" },
-            { "command": "vannevar.revertPatch", "title": "Vannevar: Revert patch (restore Claude Code)" },
-            { "command": "vannevar.status", "title": "Vannevar: Patch status" },
-            { "command": "vannevar.showLog", "title": "Vannevar: Show log" },
-            { "command": "vannevar.openProfiles", "title": "Vannevar: Open profiles folder" },
-            { "command": "vannevar.installMcp", "title": "Vannevar: Register the delegated-agent MCP server" },
-            { "command": "vannevar.loginChatgpt", "title": "Vannevar: Sign in to ChatGPT (subscription mode)" },
-            { "command": "vannevar.panicRestore", "title": "Vannevar: Panic restore / Safe mode" }
+            {
+                "command": "vannevar.applyPatch",
+                "title": "Vannevar: Apply patch to Claude Code"
+            },
+            {
+                "command": "vannevar.revertPatch",
+                "title": "Vannevar: Revert patch (restore Claude Code)"
+            },
+            {
+                "command": "vannevar.status",
+                "title": "Vannevar: Patch status"
+            },
+            {
+                "command": "vannevar.showLog",
+                "title": "Vannevar: Show log"
+            },
+            {
+                "command": "vannevar.openProfiles",
+                "title": "Vannevar: Open profiles folder"
+            },
+            {
+                "command": "vannevar.installMcp",
+                "title": "Vannevar: Register the delegated-agent MCP server"
+            },
+            {
+                "command": "vannevar.loginChatgpt",
+                "title": "Vannevar: Sign in to ChatGPT (subscription mode)"
+            },
+            {
+                "command": "vannevar.panicRestore",
+                "title": "Vannevar: Panic restore / Safe mode"
+            }
         ],
         "configuration": {
             "title": "Vannevar Code",
@@ -85,6 +151,9 @@
     "dependencies": {
         "@babel/parser": "^7.28.5",
         "@babel/traverse": "^7.28.5"
+    },
+    "devDependencies": {
+        "koffi": "^3.5.1"
     },
     "scripts": {
         "apply": "node runtime/apply-patch.mjs",

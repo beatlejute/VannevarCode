@@ -593,3 +593,6 @@ main().catch((e) => {
     console.error('\nFAIL:', e.message);
     process.exit(1);
 });
+
+assert.equal(anthropicToResponses({model:'probe',messages:[],output_config:{effort:'high'}}).reasoning.effort,'high');
+assert.equal(anthropicToResponses({model:'probe',messages:[],output_config:{effort:'high'}},{reasoningEffort:'low'}).reasoning.effort,'low');

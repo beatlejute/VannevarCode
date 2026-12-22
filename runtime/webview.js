@@ -18,6 +18,12 @@
     if (api) {
         var proxy = {
             postMessage: function (m) {
+                if (m && m.type === 'io_message' && m.message && (m.message.type === 'user' || m.message.message?.role === 'user')) {
+                    var conn = sessionObj?.connection?.value || ctx?.comms?.connection?.value;
+                    if (state.models || isPi(state.active)) return checkedSend(m,conn);
+                    var reason = routeError(m.channelId);
+                    if (reason) { toast(reason); return false; }
+                }
                 trackOutgoing(m);
                 return rawPost(m);
             },
@@ -27,11 +33,15 @@
         window.acquireVsCodeApi = function () { return proxy; };
     }
 
-    var state = { profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {}, sessionModel: null };
+    var state = { piAvailable:false, profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {}, sessionModel: null };
     var icons = {};
     var fallback = null;
     var registry = null;
     var modelRequestSeq = 0;
+    var pickerProfile = null;
+    function isPi(name) { return typeof name === 'string' && name.indexOf('pi:') === 0; }
+    function providerName(name) { return isPi(name) ? name.slice(3) : name; }
+    function profilesFor(cli) { return state.profiles.filter(function (p) { return isPi(p.name) === (cli === 'pi'); }); }
     var modelCatalog = null;
     var modelPickerRender = null;
     var modelPickerCleanup = null;
@@ -124,9 +134,111 @@
         rawPost(message);
     }
 
+    var route = null, changingProfile = false;
+    var childRoutes = new Map();
+    function normalizedId(value) { return String(value || '').replace(/\[1m\]$/i,'').toLowerCase(); }
+    var launchEpoch = 0;
+    const piMissing='Pi CLI not found. Install Pi and reload the window, or switch to Claude Code.';
+    async function checkedSend(message,conn) {
+        var channel = message.channelId, epoch = launchEpoch, owner = sessionObj, profile = state.active;
+        var expected = modelLabel(null,owner);
+        try {
+            if (isPi(profile) && state.piAvailable===false) throw Error(piMissing);
+            if (piEffort && !piEffort.level && !piEffort.pending) requestEffort(piEffort.requested || 'low');
+            if (route?.effortPending) throw new Error('Wait for Claude to confirm effort.');
+            if (piEffort?.pending) throw new Error('Wait for Pi to confirm effort.');
+            if (pendingModelPick || changingProfile || pendingRestart) throw new Error('Model or provider switch in progress.');
+            // The SDK may still be starting when the first user message is queued.
+            if (typeof conn?.getAppliedSettings !== 'function') throw new Error('Cannot verify the active model.');
+            var timer;
+            var deadline = new Promise(function (_, reject) {
+                timer = setTimeout(function () { reject(new Error('Model verification timed out.')); }, 15000);
+            });
+            var applied = await Promise.race([conn.getAppliedSettings(channel), deadline]);
+            if (epoch !== launchEpoch || owner !== sessionObj || profile !== state.active || channel !== activeChannelId || expected !== modelLabel(null,owner))
+                throw new Error('The receiving chat or model changed.');
+            var reason = routeError(channel);
+            if (reason) throw new Error(reason);
+            var actual = applied?.model;
+            if (typeof actual !== 'string' || !actual) throw new Error('Claude did not confirm the applied model.');
+            actual = state.models[actual] || actual;
+            if (normalizedId(actual) !== normalizedId(expected)) throw new Error('Selected ' + expected + ', Claude reports ' + actual + '.');
+            if (route?.thirdParty) {
+                const before = route.applied;
+                if (route.effortPending) throw new Error('Effort change in progress.');
+                acceptClaudeEffort(route,applied);
+                if (before && (before.effort !== applied.effort || before.ultracode !== applied.ultracode))
+                    throw new Error('Claude settings changed. Check effort and Ultracode before resending.');
+            }
+            const content=message.message?.message?.content;
+            const parts=Array.isArray(content) ? content.filter(b=>b.type==='text').map(b=>b.text) : [content];
+            const command=parts.find(text=>pendingSlash && text===pendingSlash.text);
+            if (command) {
+                const intent=pendingSlash;
+                pendingSlash=null;
+                if (intent.route!==route?.effortKey || !isPi(profile)) throw Error('Pi chat changed.');
+                await askHost({type:'ccx:invokeCommand',route:intent.route,text:command,source:intent.source});
+                if (epoch!==launchEpoch || owner!==sessionObj || intent.route!==route?.effortKey || routeError(channel)) throw Error('Pi chat changed.');
+            }
+            trackOutgoing(message);
+            return rawPost(message);
+        } catch (error) {
+            if (epoch !== launchEpoch || owner !== sessionObj || channel !== activeChannelId) return false;
+            var notice = 'Message not sent. ' + error.message;
+            // No turn reached the CLI, so interrupting it cannot produce a terminal result.
+            if (owner?.busy?.value) {
+                if (typeof owner.noteUnsent === 'function') owner.noteUnsent(notice,notice);
+                else owner.busy.value = false;
+            }
+            toast(notice);
+            return false;
+        } finally {
+            clearTimeout(timer);
+        }
+    }
+    function routeError(channel) {
+        if (isPi(state.active) && state.piAvailable===false) return piMissing;
+        if (pendingModelPick || pendingRestart || (changingProfile && !pendingCompact)) return 'Switch in progress. Message not sent.';
+        if (!state.models && !isPi(state.active)) return null;
+        if (!route || route.channelId !== channel) {
+            if (isPi(state.active) && channel===activeChannelId) send({type:'ccx:recoverRoute',channelId:channel});
+            return 'No confirmed launch for this chat. Reopen the chat if this persists.';
+        }
+        if (route.profile !== state.active) return 'The launched provider differs from the selected provider. Select the provider again.';
+        if (route.conflict) return 'Provider settings conflict with the selected route. Check Claude settings.';
+        if (isPi(state.active) && (!state.models || !route.effortKey || piEffort?.key!==route.effortKey || !piEffort.level || piEffort.pending))
+            return 'Pi has not confirmed the selected model and thinking level.';
+        if (route.mismatch) return route.mismatch;
+        var label = modelLabel(null,sessionObj);
+        if (!label || normalizedId(label) !== normalizedId(state.models[route.model] || route.model)) return 'Model not confirmed. Message not sent. Select the model again.';
+        return null;
+    }
+    function observeIdentity(channel, inner) {
+        if (!route || route.channelId !== channel || inner.type !== 'assistant') return;
+        var served = inner.message && inner.message.model;
+        if (!served || served === '<synthetic>') return;
+        var parent = inner.parent_tool_use_id || inner.parentToolUseId;
+        if (parent) {
+            childRoutes.set(parent, {profile:route.profile,served:served});
+            return;
+        }
+        route.served = served;
+        if (state.models && route.model && normalizedId(state.models[route.model] || route.model) !== normalizedId(served)) {
+            route.mismatch = 'Model mismatch: ' + route.model + ' → ' + served + '. Further messages blocked. Select the model again.';
+            toast(route.mismatch);
+            syncAction();
+        }
+    }
     function trackOutgoing(m) {
         if (!m || typeof m.type !== 'string') return;
+        if ((m.type === 'interrupt_claude' || m.type === 'close_channel') && m.channelId === activeChannelId) launchEpoch++;
         if (m.type === 'launch_claude') {
+            launchEpoch++;
+            pendingSlash=null; piCommands=[]; slashNames.clear();
+            if (!m.resume || changingProfile || confirmedPick?.sessionId !== m.resume) confirmedPick = null;
+            route = null;
+            changingProfile = false;
+            childRoutes.clear();
             activeChannelId = m.channelId;
             launchByChannel[m.channelId] = {
                 channelId: m.channelId,
@@ -152,9 +264,22 @@
 
     // The stock label reads config and history, both of which may still belong to the old provider.
     // Resolve the displayed model against the active profile without changing the CLI's selection.
+    var pendingModelPick = null, confirmedPick = null;
+    function samePickSession(pick, session) {
+        if (!pick || pick.session !== session || pick.profile !== state.active) return false;
+        if (pick.sessionId === state.sessionId) return true;
+        return !!(route && route.channelId === activeChannelId && route.profile === pick.profile &&
+            route.draftFrom && route.draftFrom === pick.sessionId && route.sessionId === state.sessionId);
+    }
     function modelLabel(stock, session) {
+        if (route && route.profile === state.active && route.mismatch && !pendingModelPick) return route.model + ' → ' + route.served + ' ⚠';
+        if (isPi(state.active)) return state.sessionModel;
         if (!state.models) return stock;
         var selected = session && session.modelSelection && session.modelSelection.value;
+        // Claude publishes the selection synchronously, before setModel resolves and the host saves it.
+        var pick = pendingModelPick;
+        if (samePickSession(pick,session) && pick.id === selected) return selected;
+        if (route && route.profile === state.active && route.channelId === activeChannelId && route.model) return state.models[route.model] || route.model;
         var key = typeof selected === 'string' ? selected.toLowerCase().replace(/\[1m\]$/i, '') : 'opus';
         if (key === 'default' || key === 'auto') key = 'opus';
         if (state.models[key]) return state.models[key];
@@ -163,6 +288,12 @@
             if (configured || selected === state.sessionModel) return selected;
         }
         return (state.modelPreferences && state.modelPreferences.defaultModel) || state.models.opus || undefined;
+    }
+
+    function modelPillLabel(stock, session) {
+        var base = modelLabel(stock, session);
+        if (!base || (!state.piAvailable && !isPi(state.active))) return base;
+        return (isPi(state.active) ? 'Pi' : 'Claude') + ' · ' + (providerName(state.active) || 'subscription') + ' · ' + base;
     }
 
     var nativeModelHandler = null;
@@ -177,30 +308,140 @@
         var row = rows.find(function (r) { return r.id === 'model'; });
         var handler = registry.commandActions && registry.commandActions.get('model');
         if (!row || !handler) return;
-        var label = modelLabel(undefined, sessionObj);
         var props = row.trailingComponent && row.trailingComponent.props;
+        var label = modelLabel(undefined, sessionObj);
         var updated = Object.assign({}, row, {
             trailingComponent: state.models ? (label ? jsx('span', Object.assign({}, props || {}, { children: label })) : undefined) : row.trailingComponent,
         });
         registry.registerAction(updated, 'Model', modelAction);
     }
 
+    var piEffort = null, effortSeq = 0, effortSignal = null;
+    function refreshEffort() {
+        if (effortSignal) effortSignal.value = ++effortRevision;
+    }
+    var effortRevision = 0;
+    function requestEffort(level) {
+        var current = piEffort;
+        if (!current || (current.levels && !current.levels.includes(level))) return;
+        clearTimeout(current.timer);
+        current.requested = level;
+        current.seq = ++effortSeq;
+        current.pending = true;
+        current.timer = setTimeout(function () {
+            if (piEffort !== current || !current.pending) return;
+            current.pending = false;
+            current.level = null;
+            refreshEffort();
+            toast('Pi effort verification timed out.');
+        }, 12000);
+        send({type:'ccx:effort',effortKey:current.key,seq:current.seq,level:level});
+    }
+    function syncPiEffort() {
+        var key = state.piAvailable!==false && isPi(state.active) && route?.profile === state.active && route.model === state.sessionModel && route.effortKey;
+        if (key && key === piEffort?.key) return;
+        if (piEffort) clearTimeout(piEffort.timer);
+        piEffort = key ? {key:key} : null;
+        if (key) loadPiCommands().catch(err=>toast(err.message));
+        if (key) requestEffort(sessionObj?.effortLevel?.value || 'low');
+        refreshEffort();
+    }
+    function acceptClaudeEffort(current, applied) {
+        if (current !== route || !current?.thirdParty || !applied?.model) return false;
+        const resolve = id => normalizedId(state.models?.[id] || id);
+        if (resolve(current.model) !== resolve(applied.model)) return false;
+        current.applied = applied;
+        refreshEffort();
+        return true;
+    }
+    async function verifyClaudeEffort(session, current, change) {
+        const model = current.model;
+        const seq = current.effortSeq = ++effortSeq;
+        const connection = session.connection?.value || ctx?.comms?.connection?.value;
+        current.effortPending = true;
+        let timer;
+        try {
+            const read = async () => {
+                if (change) await change();
+                if (current !== route || current.model !== model || current.effortSeq !== seq) return;
+                return connection.getAppliedSettings(current.channelId);
+            };
+            const applied = await Promise.race([read(),new Promise((_,reject) => {
+                timer = setTimeout(() => reject(new Error('Effort verification timed out.')),10000);
+            })]);
+            if (session !== sessionObj || current !== route || current.model !== model || current.effortSeq !== seq) return;
+            if (!acceptClaudeEffort(current,applied)) throw new Error('Claude did not confirm the current model.');
+            return applied;
+        } catch (error) {
+            if (current === route && current.effortSeq === seq) {
+                current.applied = null;
+                refreshEffort();
+                if (change) toast('Claude did not confirm the setting.');
+            }
+        } finally {
+            clearTimeout(timer);
+            if (current.effortSeq === seq) current.effortPending = false;
+        }
+    }
+    function claudeControls(session, current) {
+        const model = normalizedId(state.models?.[current.model] || current.model);
+        const rows = session.drawnClaudeConfig?.value?.models || session.claudeConfig?.value?.models || [];
+        const native = rows.find(row => normalizedId(row.value) === model) || rows.find(row => normalizedId(row.resolvedModel) === model);
+        const listed = modelCatalog?.profile === current.profile && modelCatalog.models.find(row => normalizedId(row.id) === model);
+        const advertised = listed?.effortLevels ?? current.catalogLevels;
+        const levels = native?.supportsEffort ? (native.supportedEffortLevels || ['low','medium','high']).filter(level =>
+            (!advertised || advertised.includes(level)) && (!current.effortLevels || current.effortLevels.includes(level))) : [];
+        const applied = current.applied;
+        const level = levels.includes(applied?.effort) ? applied.effort : undefined;
+        const ultra = applied?.ultracodeAvailable === true && !!level;
+        return {
+            info:{supportsEffort:!!level && levels.length > 1,supportedEffortLevels:levels},
+            effortLevel:{value:level}, effortAutoControl:{value:undefined},
+            ultracodeAvailable:{value:ultra}, ultracodeActive:{value:ultra && applied.ultracode === true},
+            setEffortLevel(value) {
+                if (current !== route || !levels.includes(value)) return;
+                return verifyClaudeEffort(session,current,()=>session.setEffortLevel(value));
+            },
+            endEffortPick:session.endEffortPick,
+            setUltracode(value) {
+                if (current !== route || !ultra) return;
+                return verifyClaudeEffort(session,current,()=>session.setUltracode(value));
+            },
+        };
+    }
+    function effortControls(session) {
+        // Use the editor's signal type so both native menus react to an RPC acknowledgement.
+        if (!effortSignal && session?.effortLevel?.peek) effortSignal = new session.effortLevel.constructor(0);
+        if (effortSignal) void effortSignal.value;
+        if (!isPi(state.active)) return route?.thirdParty && route.profile === state.active ? claudeControls(session,route) : session;
+        var levels = piEffort?.levels || [];
+        var info = {supportsEffort:!!piEffort?.level && levels.length > 1, supportedEffortLevels:levels};
+        return {info:info, effortLevel:{value:piEffort?.level}, effortAutoControl:{value:undefined},
+            ultracodeAvailable:{value:false}, ultracodeActive:{value:false}, setUltracode:function () {},
+            setEffortLevel:requestEffort, endEffortPick:function () {}};
+    }
     function syncAction() {
         if (!registry) return;
         syncModelAction();
         var trailing = jsx && state.active
-            ? jsx('span', { className: 'ccx-prov-tag', children: state.active })
+            ? jsx('span', { className: 'ccx-prov-tag', children: providerName(state.active) })
             : undefined;
         try {
+            if (state.piAvailable) {
+                registry.registerAction({
+                    id:'ccx-cli',label:'Switch CLI…',description:'Choose Claude Code or Pi CLI for this chat',
+                    trailingComponent:jsx ? jsx('span',{className:'ccx-prov-tag',children:isPi(state.active)?'Pi':'Claude Code'}) : undefined,
+                },'Model',openCliPicker);
+            } else if (registry.commandActions?.has('ccx-cli')) registry.unregisterAction?.('ccx-cli','Model');
             registry.registerAction(
                 {
                     id: 'ccx-provider',
                     label: 'Switch provider…',
-                    description: 'Change API provider profile for this session',
+                    description: state.piAvailable && isPi(state.active) ? 'Change Pi provider for this session' : 'Change API provider profile for this session',
                     trailingComponent: trailing,
                 },
                 'Model',
-                openPicker
+                function () { openPicker(); }
             );
             // An entry of its own rather than a section grafted into Account & Usage: that panel is
             // React-owned, its class names carry a per-build hash, and it reports one subscription —
@@ -597,12 +838,13 @@
         hint.className = 'ccx-hint';
         // Said out loud because it is the one thing a status list is normally assumed to do: this one
         // reports what the last real call found, and never spends a request of its own to refresh it.
-        hint.textContent = 'What the last call to each profile found — checked before a delegated run, never from here';
+        hint.textContent = providerTab() === 'pi' ? 'Pi CLI authentication status' : 'What the last call to each profile found — checked before a delegated run, never from here';
         box.appendChild(hint);
 
+        if (state.piAvailable) box.appendChild(providerTabs());
         var list = document.createElement('div');
         list.className = 'ccx-prov-list';
-        paintProviders(list, rows, state.active);
+        paintProviderPanel(list, providerTab(), state.active);
         box.appendChild(list);
 
         overlay.appendChild(box);
@@ -636,6 +878,7 @@
     function closePicker() {
         if (modelPickerCleanup) { modelPickerCleanup(); modelPickerCleanup = null; }
         modelPickerRender = null;
+        pickerProfile = null;
         if (overlay) overlay.remove();
         overlay = null;
         overlayKind = null;
@@ -660,14 +903,44 @@
         return merged;
     }
 
+    function applyProfile(name, model) {
+        if (isPi(name) && state.piAvailable===false) return toast(piMissing);
+        changingProfile = true;
+        send({type:'ccx:apply',sessionId:sessionByChannel[activeChannelId] || state.sessionId || null,
+            channelId:activeChannelId, name:name, model:model});
+    }
+
     async function selectProviderModel(id, expectedSession, expectedProfile) {
         var s = sessionObj;
         if (!s || s !== expectedSession || state.active !== expectedProfile) throw new Error('The receiving session changed.');
         if (!id || /[\x00-\x20\x7f]/.test(id) || id.length > 512) throw new Error('Enter a valid model ID.');
         if (typeof s.setModel !== 'function') throw new Error('Model selection is unavailable.');
         var row = nativeModelRows().find(function (m) { return m.value === id; }) || { value: id, displayName: id };
-        if (await s.setModel(row) !== true) throw new Error('Model change was not confirmed.');
-        if (sessionObj !== s || state.active !== expectedProfile) throw new Error('The receiving session changed.');
+        var pick = {session:s, sessionId:state.sessionId, profile:expectedProfile, id:id};
+        pendingModelPick = pick;
+        try {
+            if (await s.setModel(row) !== true) throw new Error('Model change was not confirmed.');
+            if (pendingModelPick !== pick || !samePickSession(pick,sessionObj))
+                throw new Error('The receiving session changed.');
+            if (route && route.profile === expectedProfile && route.channelId === activeChannelId) {
+                route.model = id;
+                if (route.thirdParty) {
+                    route.applied = null;
+                    route.catalogLevels = undefined;
+                    refreshEffort();
+                    verifyClaudeEffort(s,route);
+                }
+                route.explicit = true;
+                route.mismatch = null;
+                route.served = null;
+            }
+            state.sessionModel = id;
+            confirmedPick = {sessionId:state.sessionId,profile:expectedProfile,id:id};
+            send({type:'ccx:modelSelected', profile:expectedProfile, channelId:activeChannelId, sessionId:state.sessionId || sessionByChannel[activeChannelId] || null, model:id});
+            syncAction();
+        } finally {
+            if (pendingModelPick === pick) pendingModelPick = null;
+        }
     }
 
     function modelPriceText(pricing) {
@@ -680,13 +953,20 @@
         return parts.length ? pricing.currency + ' / ' + pricing.unit + ': ' + parts.join(' · ') : '';
     }
 
-    function openModelPicker() {
-        if (!state.models) return false;
+    function openModelPicker(piProviderOverride, forDefault) {
+        var piProvider = piProviderOverride || (isPi(state.active) && providerName(state.active)) || null;
+        var piMode = !!piProvider;
+        if (piMode && state.piAvailable===false) { toast(piMissing); return true; }
+        if (!piMode && !state.models) return false;
         closePicker();
-        var modelPickerProfile = state.active;
+        var modelPickerProfile = piMode ? 'pi:' + piProvider : state.active;
+        pickerProfile = modelPickerProfile;
+        var openingProfile = state.active;
         var modelPickerSession = sessionObj;
         var pickerSessionId = state.sessionId;
-        function isCurrent() { return state.active === modelPickerProfile && sessionObj === modelPickerSession && state.sessionId === pickerSessionId && modelPickerRender === paint; }
+        function isCurrent() {
+            return openingProfile === state.active && sessionObj === modelPickerSession && state.sessionId === pickerSessionId && modelPickerRender === paint;
+        }
         var requestId = ++modelRequestSeq;
         var previousFocus = document.activeElement;
         overlayKind = 'models';
@@ -699,7 +979,7 @@
         box.setAttribute('aria-label', 'Switch model');
         var title = document.createElement('div');
         title.className = 'ccx-title';
-        title.textContent = 'Switch model — ' + (state.active || 'subscription');
+        title.textContent = forDefault ? 'Default Pi model — ' + piProvider : piMode ? ('Switch model — Pi · ' + piProvider) : ('Switch model — ' + (state.active || 'subscription'));
         box.appendChild(title);
         var search = document.createElement('input');
         search.className = 'ccx-model-search';
@@ -721,7 +1001,7 @@
         refresh.onclick = function () {
             requestId = ++modelRequestSeq;
             status.textContent = 'Loading model catalog…';
-            send({ type: 'ccx:models', profile: modelPickerProfile, requestId: requestId, refresh: true });
+            send({type:'ccx:models',profile:modelPickerProfile,requestId:requestId,refresh:true});
         };
         box.appendChild(refresh);
         var pending = false;
@@ -729,13 +1009,20 @@
             if (pending || !isCurrent()) return;
             pending = true;
             try {
+                if (piMode) {
+                    if (forDefault) {
+                        send({type:'ccx:setDefaultCli', cli:'pi', provider:piProvider, model:id, setModel:true});
+                        closePicker();
+                        return;
+                    }
+                    applyProfile(modelPickerProfile,id);
+                    closePicker();
+                    syncAction();
+                    return;
+                }
                 await selectProviderModel(id, modelPickerSession, modelPickerProfile);
                 if (!isCurrent()) return;
-                send({ type: 'ccx:modelSelected', profile: modelPickerProfile,
-                    sessionId: sessionByChannel[activeChannelId] || state.sessionId || null, model: id });
-                state.sessionModel = id;
                 closePicker();
-                syncAction();
             } catch (e) { status.textContent = e.message; }
             finally { pending = false; }
         }
@@ -746,10 +1033,10 @@
         function paint() {
             if (!isCurrent()) { closePicker(); return; }
             list.replaceChildren();
-            var preferences = state.modelPreferences || { pinned: [], defaultModel: null };
+            var catalog = modelCatalog && modelCatalog.profile === modelPickerProfile ? modelCatalog : null;
+            var preferences = (modelPickerProfile === state.active ? state.modelPreferences : catalog && catalog.preferences) || {pinned:[],defaultModel:null};
             var pinned = preferences.pinned || [];
-            var catalog = modelCatalog && modelCatalog.profile === state.active ? modelCatalog : null;
-            var rows = catalog && catalog.available ? catalog.models.slice() : availableModelRows().map(function (m) { return { id: m.value, name: m.displayName || m.value }; });
+            var rows = catalog && catalog.available ? catalog.models.slice() : piMode ? [] : availableModelRows().map(function (m) { return {id:m.value,name:m.displayName || m.value}; });
             var seen = new Set(rows.map(function (m) { return m.id; }));
             pinned.concat(preferences.defaultModel ? [preferences.defaultModel] : []).forEach(function (id) {
                 if (!seen.has(id)) { rows.push({ id: id, name: id, savedOnly: true }); seen.add(id); }
@@ -769,9 +1056,9 @@
                 row.appendChild(choice);
                 var details = document.createElement('span');
                 details.className = 'ccx-model-details';
-                var current = sessionObj && sessionObj.modelSelection && sessionObj.modelSelection.value;
+                var current = modelPickerProfile !== state.active ? null : piMode ? state.sessionModel : (sessionObj && sessionObj.modelSelection && sessionObj.modelSelection.value);
                 var price = modelPriceText(m.pricing);
-                details.textContent = m.id + (current === m.id ? ' · Current' : '') +
+                details.textContent = m.id + (m.vision ? ' · Images' : '') + (current === m.id ? ' · Current' : '') +
                     (preferences.defaultModel === m.id ? ' · Default' : '') +
                     (m.savedOnly ? ' · Not in catalog' : '') + (price ? '\n' + price : '');
                 row.appendChild(details);
@@ -806,10 +1093,14 @@
         document.body.appendChild(overlay);
         paint();
         search.focus();
-        send({ type: 'ccx:models', profile: modelPickerProfile, requestId: requestId });
+        send({type:'ccx:models',profile:modelPickerProfile,requestId:requestId});
     }
 
-    function openPicker() {
+    function openPicker(cli, forDefault) {
+        if (!state.piAvailable) cli='claude';
+        else if (cli !== 'pi' && cli !== 'claude') cli = isPi(state.active) ? 'pi' : 'claude';
+        var pi = cli === 'pi';
+        var preferred = pi ? 'pi:' + (state.defaultCli && state.defaultCli.provider) : state.defaultProfile;
         closePicker();
         overlay = document.createElement('div');
         overlay.className = 'ccx-overlay';
@@ -830,43 +1121,38 @@
         hint.textContent = state.sessionId ? 'Bound to this session' : 'No active session yet — applies on next launch';
         box.appendChild(hint);
 
-        state.profiles.forEach(function (p) {
+        var profiles = profilesFor(cli);
+        if (forDefault) hint.textContent = 'Choose a provider and model for new chats';
+        if (!profiles.length && state.piAvailable) hint.textContent = 'No providers configured for this CLI.';
+        if (!state.piAvailable && isPi(state.active)) profiles=[{name:null,model:'Claude Code'},...profiles];
+        profiles.forEach(function (p) {
             var row = document.createElement('div');
             row.className = 'ccx-row';
             row.onclick = function () {
-                send({
-                    type: 'ccx:apply',
-                    sessionId: sessionByChannel[activeChannelId] || state.sessionId,
-                    channelId: activeChannelId,
-                    name: p.name,
-                });
+                if (pi) return openModelPicker(providerName(p.name),forDefault);
+                applyProfile(p.name);
                 closePicker();
             };
             var mark = document.createElement('span');
             mark.className = 'ccx-mark';
             mark.textContent = p.name === state.active ? '●' : '○';
             var name = document.createElement('span');
-            name.textContent = p.name;
+            name.textContent = providerName(p.name) || 'Use Claude Code settings';
             var model = document.createElement('span');
             model.className = 'ccx-model';
-            model.textContent = p.model || '—';
-            // The default is a third state beside the active mark: the star sets which profile a new
-            // tab falls back to, without touching the one this tab is on. Clicking it again clears it,
-            // which puts the fallback back on settings.json / the subscription.
+            model.textContent = (p.name === state.active && state.sessionModel) || p.model || '—';
             var star = document.createElement('span');
             star.className = 'ccx-star';
-            star.textContent = p.name === state.defaultProfile ? '★' : '☆';
-            star.title = p.name === state.defaultProfile
-                ? 'Default provider — click to clear'
-                : 'Set as default for new sessions';
+            star.textContent = p.name === preferred ? '★' : '☆';
+            if (!p.name) star.hidden=true;
+            star.title = p.name === preferred ? (pi?'Default provider':'Default provider — click to clear') : 'Set as default for new sessions';
             star.onclick = function (e) {
                 e.stopPropagation();
-                send({ type: 'ccx:setDefault', name: p.name === state.defaultProfile ? null : p.name });
-                toast(p.name === state.defaultProfile
-                    ? 'Default cleared — new sessions fall back to settings.json.'
-                    : 'Default provider set to "' + p.name + '".');
+                if (pi && forDefault) return openModelPicker(providerName(p.name),true);
+                send({type:'ccx:setDefault',name:!pi && p.name === preferred ? null : p.name,model:p.model});
                 closePicker();
             };
+            if (icons[p.name]) { var favImg = document.createElement('img'); favImg.className = 'ccx-prov-icon'; favImg.src = icons[p.name]; favImg.alt = ''; row.appendChild(favImg); }
             row.append(mark, name, model, star);
             box.appendChild(row);
         });
@@ -883,35 +1169,96 @@
         window.addEventListener('keydown', onKey, true);
     }
 
+    function openCliPicker() {
+        closePicker();
+        if (!state.piAvailable) return;
+        overlay = document.createElement('div');
+        overlay.className = 'ccx-overlay';
+        overlayKind = 'cli-default';
+        overlay.onclick = function (e) { if (e.target === overlay) closePicker(); };
+        var box = document.createElement('div');
+        box.className = 'ccx-box';
+        var title = document.createElement('div');
+        title.className = 'ccx-title';
+        title.textContent = 'CLI for this chat';
+        box.appendChild(title);
+        var hint = document.createElement('div');
+        hint.className = 'ccx-hint';
+        hint.textContent = 'Switch between Claude Code and Pi CLI in the same conversation';
+        box.appendChild(hint);
+        var defaultCli = state.defaultCli && state.defaultCli.cli === 'pi' ? 'pi' : 'claude';
+        [
+            {cli:'claude',label:'Claude Code CLI',trailing:(!isPi(state.active) && state.active) || state.defaultProfile || 'subscription'},
+            {cli:'pi',label:'Pi CLI',trailing:isPi(state.active) ? providerName(state.active) + ' · ' + state.sessionModel : (state.defaultCli && state.defaultCli.provider) || 'choose model'},
+        ].forEach(function (item) {
+            var row = document.createElement('div');
+            row.className = 'ccx-row';
+            row.onclick = function () { openPicker(item.cli); };
+            var mark = document.createElement('span');
+            mark.className = 'ccx-mark';
+            mark.textContent = (item.cli === 'pi') === isPi(state.active) ? '●' : '○';
+            var name = document.createElement('span');
+            name.textContent = item.label;
+            var model = document.createElement('span');
+            model.className = 'ccx-model';
+            model.textContent = item.trailing || '';
+            var star = document.createElement('span');
+            star.className = 'ccx-star';
+            star.textContent = defaultCli === item.cli ? '★' : '☆';
+            star.title = defaultCli === item.cli ? 'Default CLI' : 'Set as default CLI for new sessions';
+            star.onclick = function (e) {
+                e.stopPropagation();
+                if (item.cli === defaultCli) return;
+                if (item.cli === 'pi' && !(state.defaultCli && state.defaultCli.provider)) {
+                    if (!isPi(state.active)) return openPicker('pi',true);
+                    send({type:'ccx:setDefaultCli',cli:'pi',provider:providerName(state.active),model:state.sessionModel});
+                } else send({type:'ccx:setDefaultCli', cli:item.cli});
+            };
+            row.append(mark, name, model, star);
+            box.appendChild(row);
+        });
+        overlay.appendChild(box);
+        document.body.appendChild(overlay);
+    }
+
     async function handleRelayControl(d) {
         var result;
         try {
             var s = activeSession();
             if (!s || (sessionByChannel[activeChannelId] || state.sessionId) !== d.sessionId) throw new Error('The receiving session changed.');
             var value = d.value;
-            var models = availableModelRows();
+            if (d.profile && d.profile !== state.active) throw new Error('The receiving provider changed.');
+            var controls = effortControls(s);
+            var models = d.models ? d.models.map(function (m) { return {value:m.id,displayName:m.name}; }) : availableModelRows();
+            var selected = modelLabel(s.modelSelection && s.modelSelection.value,s);
             if (d.command === 'session') {
-                result = 'Provider: ' + (state.active || 'default') + '\nModel: ' + (s.modelSelection && s.modelSelection.value || 'default')
-                    + '\nEffort: ' + (s.effortLevel && s.effortLevel.value || 'default') + '\nPermission mode: ' + (s.permissionMode && s.permissionMode.value || 'default');
+                result = 'Provider: ' + (state.active || 'default') + '\nModel: ' + (selected || 'default')
+                    + '\nEffort: ' + (controls.effortLevel && controls.effortLevel.value || 'default') + '\nPermission mode: ' + (s.permissionMode && s.permissionMode.value || 'default');
             } else if (d.command === 'models') {
                 result = models.map(function (m) { return m.value + (m.displayName ? ' — ' + m.displayName : ''); }).join('\n') || 'No model catalog available.';
             } else if (!value) {
-                result = d.command === 'model' ? 'Model: ' + (s.modelSelection && s.modelSelection.value || 'default')
-                    : d.command === 'effort' ? 'Effort: ' + (s.effortLevel && s.effortLevel.value || 'default')
+                result = d.command === 'model' ? 'Model: ' + (selected || 'default')
+                    : d.command === 'effort' ? 'Effort: ' + (controls.effortLevel && controls.effortLevel.value || 'default')
                     : d.command === 'mode' ? 'Permission mode: ' + (s.permissionMode && s.permissionMode.value || 'default')
                     : 'Provider: ' + (state.active || 'default');
             } else {
                 if (s.busy && s.busy.value) throw new Error('The tab is busy. Retry when it finishes.');
                 if (d.command === 'model') {
                     var model = models.find(function (m) { return m.value === value; });
-                    if (!model || typeof s.setModel !== 'function') throw new Error('Unknown or unavailable model. Run /models.');
-                    if (await s.setModel(model) !== true) throw new Error('Model change was not confirmed.');
-                    result = 'Model: ' + value;
+                    if (!model) throw new Error('Unknown or unavailable model. Run /models.');
+                    if (isPi(state.active)) {
+                        applyProfile(state.active,value);
+                        result = 'Model switch requested: ' + value;
+                    } else {
+                        await selectProviderModel(value,s,state.active);
+                        result = 'Model: ' + value;
+                    }
                 } else if (d.command === 'effort') {
-                    var info = s.currentModelInfo && s.currentModelInfo.value;
-                    if (!info || !info.supportsEffort || (info.supportedEffortLevels || ['low', 'medium', 'high']).indexOf(value) < 0 || typeof s.setEffortLevel !== 'function') throw new Error('Unsupported effort level for this model.');
-                    await s.setEffortLevel(value);
-                    result = 'Effort: ' + value;
+                    var info = controls.info || (s.currentModelInfo && s.currentModelInfo.value);
+                    if (!info || !info.supportsEffort || (info.supportedEffortLevels || ['low', 'medium', 'high']).indexOf(value) < 0 || typeof controls.setEffortLevel !== 'function') throw new Error('Unsupported effort level for this model.');
+                    const confirmed = await controls.setEffortLevel(value);
+                    if (route?.thirdParty && !confirmed?.effort) throw new Error('Claude did not confirm effort.');
+                    result = (isPi(state.active) ? 'Effort requested: ' : 'Effort: ') + (confirmed?.effort || value);
                 } else if (d.command === 'mode') {
                     var mode = value === 'ask' ? 'default' : value;
                     if (['default', 'plan', 'acceptEdits', 'auto', 'dontAsk', 'bypassPermissions'].indexOf(mode) < 0 || typeof s.setPermissionMode !== 'function') throw new Error('Unknown permission mode.');
@@ -920,8 +1267,9 @@
                     if (await s.setPermissionMode(mode, true, true, { requireVerdict: true }) !== 'accepted') throw new Error('Permission mode change was refused or not delivered.');
                     result = 'Permission mode: ' + mode;
                 } else if (d.command === 'provider') {
-                    if (!state.profiles.some(function (p) { return p.name === value; })) throw new Error('Unknown provider. Run /providers.');
-                    send({ type: 'ccx:apply', sessionId: d.sessionId, channelId: activeChannelId, name: value });
+                    var provider = state.profiles.find(function (p) { return p.name === value; });
+                    if (!provider) throw new Error('Unknown provider. Run /providers.');
+                    applyProfile(value,provider.model);
                     result = 'Provider switch requested: ' + value + '. The tab will restart; completion is not yet confirmed.';
                 }
             }
@@ -935,13 +1283,79 @@
         var d = e.data;
         if (!d || typeof d.type !== 'string') return;
 
+        if (d.type==='ccx:packageProgress') {
+            packageOperation=d.operation;
+            for (const notify of packageListeners) notify(packageOperation);
+            if (!packageBusy(packageOperation)) {
+                const last=packageOperation;
+                setTimeout(()=>{if (packageOperation===last) {packageOperation=null;for(const notify of packageListeners) notify(null);}},12000);
+            }
+            return;
+        }
+        if (d.type === 'ccx:effortReset' && piEffort?.key === d.effortKey) {
+            clearTimeout(piEffort.timer);
+            piEffort.level = null;
+            piEffort.pending = false;
+            refreshEffort();
+            return;
+        }
+        if (d.type === 'ccx:effort') {
+            if (!piEffort || piEffort.key !== d.effortKey || piEffort.seq !== d.seq) return;
+            clearTimeout(piEffort.timer);
+            piEffort.pending = false;
+            if (Array.isArray(d.levels) && d.levels.includes(d.level)) {
+                piEffort.levels = d.levels;
+                piEffort.level = d.level;
+            } else { piEffort.level = null; toast(d.error || 'Pi did not confirm effort.'); }
+            refreshEffort();
+            return;
+        }
+        if (d.type === 'ccx:effortLevels') {
+            if (route?.thirdParty && route.channelId === d.channelId && route.profile === d.profile &&
+                route.model === d.model && route.sessionId === d.sessionId && Array.isArray(d.levels)) {
+                route.catalogLevels = d.levels;
+                refreshEffort();
+            }
+            return;
+        }
+        if (d.type === 'ccx:appliedEffort') {
+            if (route?.channelId === d.channelId && route.profile === d.profile && route.model === d.model &&
+                (!d.sessionId || route.sessionId === d.sessionId) && !route.effortSeq) acceptClaudeEffort(route,d.applied);
+            return;
+        }
+        if (d.type === 'ccx:route') {
+            if (d.channelId !== activeChannelId) return;
+            if (d.effortKey && route?.effortKey===d.effortKey && route.channelId===d.channelId && route.profile===d.profile && route.model===d.model) {
+                route.conflict=route.conflict || d.conflict;
+                syncPiEffort();
+                return;
+            }
+            // The launch snapshot predates a model applied interactively on this channel.
+            if (route?.explicit && route.sessionId === d.sessionId && route.profile === d.profile) {
+                route.conflict = route.conflict || d.conflict;
+            } else {
+                route = d;
+                if (confirmedPick && confirmedPick.profile === d.profile && d.draftFrom &&
+                    confirmedPick.sessionId === d.draftFrom && launchByChannel[d.channelId]?.resume === d.draftFrom) {
+                    route.model = confirmedPick.id;
+                    route.explicit = true;
+                    confirmedPick.sessionId = d.sessionId;
+                }
+            }
+            syncPiEffort();
+            syncAction();
+            return;
+        }
         if (d.type === 'from-extension') {
             var msg = d.message;
             if (!msg) return;
             if (msg.type === 'io_message' && msg.message) {
                 var inner = msg.message;
-                if (inner.type === 'system' && inner.subtype === 'init' && inner.session_id)
+                observeIdentity(msg.channelId,inner);
+                if (inner.type === 'system' && inner.subtype === 'init' && inner.session_id) {
                     noteSession(msg.channelId, inner.session_id);
+                    if (!route && msg.channelId===activeChannelId && isPi(state.active)) send({type:'ccx:recoverRoute',channelId:msg.channelId});
+                }
                 if (inner.type === 'system' && inner.subtype === 'compact_boundary')
                     onCompactBoundary(msg.channelId);
                 // The channel is where the new backend's first answer arrives, and the only moment the
@@ -1004,17 +1418,20 @@
         }
 
         if (d.type === 'ccx:modelsResult') {
-            if (d.requestId !== modelRequestSeq || (d.profile || null) !== state.active) return;
-            modelCatalog = { profile: state.active, models: Array.isArray(d.models) ? d.models : [], available: d.available === true, error: d.error };
-            if (d.preferences) state.modelPreferences = d.preferences;
+            if (d.requestId !== modelRequestSeq || (d.profile || null) !== pickerProfile) return;
+            modelCatalog = {profile:pickerProfile, models:Array.isArray(d.models) ? d.models : [], available:d.available === true, error:d.error,preferences:d.preferences};
+            if (d.preferences && pickerProfile === state.active) state.modelPreferences = d.preferences;
+            refreshEffort();
             if (modelPickerRender) modelPickerRender();
             return;
         }
         if (d.type === 'ccx:modelPreferenceResult') {
-            if ((d.profile || null) !== state.active) return;
             if (d.error) toast(d.error);
-            else if (d.preferences) state.modelPreferences = d.preferences;
-            if (modelPickerRender) modelPickerRender();
+            else if (d.preferences) {
+                if (modelCatalog && modelCatalog.profile === d.profile) modelCatalog.preferences = d.preferences;
+                if (d.profile === state.active) state.modelPreferences = d.preferences;
+            }
+            if (modelPickerRender && pickerProfile === d.profile) modelPickerRender();
             return;
         }
         if (d.type === 'ccx:state') {
@@ -1022,11 +1439,14 @@
             state = {
                 profiles: d.profiles || [],
                 active: d.active || null,
+                piAvailable: d.piAvailable!==false,
+                defaultCli: d.defaultCli || { cli: 'claude' },
                 defaultProfile: d.defaultProfile || null,
                 models: d.models || null,
                 modelPreferences: d.modelPreferences || { pinned: [], defaultModel: null },
                 sessionModel: d.sessionModel || null,
                 bindings: d.bindings || {},
+                piServerNames: d.piServerNames || [],
                 // The host stamps every state push, so the ages in the panel are all measured from
                 // one instant instead of from whenever each row happened to be drawn.
                 now: d.now || Date.now(),
@@ -1039,6 +1459,7 @@
                 relay: d.relay || null,
             };
             if (state.sessionId !== previousSessionId) resetToolBlockCaches();
+            syncPiEffort();
             rememberHistoryBeforeCompaction(state.historyBeforeCompaction);
             adoptAttachmentPrompts(d.attachmentPrompts);
             adoptPinned(d.pinnedSessions);
@@ -1068,6 +1489,7 @@
             // (a switch to hold the model indicator for), and whether the held indicator has been earned
             // back by an answer from the new backend.
             trackServedProfile(state.active);
+            if (overlayKind === 'cli-default') openCliPicker();
             if (overlayKind === 'health') openHealth();
             if (overlayKind === 'channels') openChannels();
             if (overlayKind === 'resources') openResources();
@@ -1157,6 +1579,8 @@
             // An icon arriving after the fact is the one thing the open status list cannot redraw on
             // its own — it was painted before the host got round to sending the brand marks.
             if (overlayKind === 'health') openHealth();
+        } else if (d.type === 'ccx:applyFailed') {
+            changingProfile=false;
         } else if (d.type === 'ccx:applied') {
             if (d.sessionId && !state.sessionId) state.sessionId = d.sessionId;
             restartChannel(d.name);
@@ -1190,8 +1614,8 @@
             // the only thing the page can say something about, and the host words it.
             if (d.seq !== resourceSeq) return;
             if (!d.ok) toast(d.error || 'Could not open that resource.');
-        } else if (d.type === 'ccx:agentReply') {
-            onAgentReply(d);
+        } else if (d.type === 'ccx:agentReply' || d.type === 'ccx:mcpReply' || d.type === 'ccx:filesReply' || d.type === 'ccx:hooksReply' || d.type === 'ccx:commandsReply') {
+            onHostReply(d);
         }
     });
 
@@ -2153,18 +2577,19 @@
 
     // An MCP server never sees the tool_use id of the call that reached it, so the manifest cannot
     // name the block it belongs to. The prompt can: it is the same string on both sides, and it is
-    // already on screen. Where two live runs carry the same prompt the newest unclaimed one wins,
-    // which is the only answer that keeps two identical calls from sharing one frame.
-    function runForPrompt(prompt) {
+    // already on screen. An ambiguous match must not supply another run’s identity.
+    function runForPrompt(prompt, profile) {
         if (typeof prompt !== 'string' || !prompt.trim()) return null;
         var best = null;
         for (var i = 0; i < agentRuns.length; i++) {
             var run = agentRuns[i];
             // A run with a parent was started by another agent, not by this tab: it belongs inside
             // its parent's frame and must never be adopted by a block of its own.
-            if (run.parent || claimedRuns[run.session]) continue;
+            if (run.parent || claimedRuns[run.session] || (profile && profile !== run.profile)) continue;
+            if (run.owner && sessionField('sessionId') && run.owner !== sessionField('sessionId')) continue;
             if (!samePrompt(run.prompt, prompt)) continue;
-            if (!best || (run.startedAt || 0) >= (best.startedAt || 0)) best = run;
+            if (best) return null;
+            best = run;
         }
         if (best) claimedRuns[best.session] = true;
         return best;
@@ -2423,6 +2848,9 @@
                 identity = execution.providerProfile + (servedModel ? '/' + servedModel : '');
             }
         }
+        var child = childRoutes.get(block.id);
+        if (child) identity = (child.profile || '?') + '/' + agentModel({model:input.model, servedModel:child.served});
+        if (!identity) identity = input.model ? 'requested: ' + input.model : 'model: ?';
         var binding = nativeScopes[block.id];
         var semantic = binding && scopeSemantic[binding.scopeId];
         var semanticNote = semantic ? semantic.done + '/' + semantic.total : '';
@@ -2444,6 +2872,12 @@
         };
     }
 
+    function agentModel(run) {
+        if (!run.servedModel) return run.model ? 'requested: ' + run.model : '?';
+        if (run.model && !/^(opus|sonnet|haiku|fable|default|auto)$/i.test(run.model) && normalizedId(run.model) !== normalizedId(run.servedModel))
+            return run.model + ' → ' + run.servedModel + ' ⚠';
+        return run.servedModel;
+    }
     function runMeta(run, tree) {
         var running = run.state === 'running';
         var elapsed = span((running ? Date.now() : run.finishedAt || Date.now()) - (run.startedAt || 0));
@@ -2452,7 +2886,7 @@
         return {
             running: running,
             state: run.state,
-            title: (run.profile || 'agent') + (run.model ? ' · ' + run.model : ''),
+            title: (run.profile || '?') + ' · ' + agentModel(run),
             note: [running ? 'running' : run.state, elapsed, tools ? tools + ' tool calls' : '', run.tokens || '', (run.error || '').slice(0, 80)]
                 .filter(Boolean)
                 .join(' · '),
@@ -2514,7 +2948,7 @@
                     paintFrame(host, block.id, open, nativeMeta(block, running, events, task), events);
                 } else if (block.name === MCP_AGENT_TOOL) {
                     var prompt = block.input && block.input.prompt;
-                    var run = runForPrompt(prompt);
+                    var run = runForPrompt(prompt,block.input && block.input.profile);
                     if (!run) {
                         dropFrame(host);
                         continue;
@@ -2778,11 +3212,11 @@
             taskId: taskId,
             toolUseId: toolUseId,
             parentToolUseId: parentToolUseId,
-            description: mapLabel(run.profile, run.servedModel || run.model, run.description, run.prompt),
+            description: mapLabel(run.profile, agentModel(run), run.description, run.prompt),
             prompt: run.prompt || undefined,
             // The card reads the model field; subagentType is a role, not a model. Leaving model
             // unset makes the card fall back to the parent session's selection.
-            model: run.servedModel || run.model || undefined,
+            model: agentModel(run),
             isBackgrounded: run.background === true,
             startTime: run.startedAt || undefined,
             endTime: endTime,
@@ -2818,9 +3252,9 @@
             taskId: MAP_PREFIX + call.block.id,
             toolUseId: call.block.id,
             parentToolUseId: call.parent,
-            description: mapLabel(input.profile, typeof input.model === 'string' ? input.model : undefined, input.description, input.prompt),
+            description: mapLabel(input.profile, typeof input.model === 'string' ? 'requested: ' + input.model : '?', input.description, input.prompt),
             prompt: typeof input.prompt === 'string' ? input.prompt : undefined,
-            model: typeof input.model === 'string' ? input.model : undefined,
+            model: typeof input.model === 'string' ? 'requested: ' + input.model : '?',
             isBackgrounded: input.background === true,
             startTime: call.shown || undefined,
             status: status,
@@ -2840,11 +3274,14 @@
         for (var i = 0; i < agentRuns.length; i++) {
             var run = agentRuns[i];
             if (claimed[run.session] || !samePrompt(run.prompt, prompt)) continue;
+            if (call.block.input.profile && call.block.input.profile !== run.profile) continue;
+            if (run.owner && sessionField('sessionId') && run.owner !== sessionField('sessionId')) continue;
             // A delegated tab's own children have a parent too; its visible calls claim them
             // before the tree fallback, otherwise one run gets both a call and a run card.
             if (run.parent && run.owner !== sessionField('sessionId')) continue;
             if (call.at && run.startedAt && run.startedAt < call.at - MAP_CLOCK_SLACK_MS) continue;
-            if (!best || (run.startedAt || 0) < (best.startedAt || 0)) best = run;
+            if (best) return null;
+            best = run;
         }
         return best;
     }
@@ -2976,13 +3413,13 @@
                 timer: setTimeout(function () {
                     delete mapReplies[seq];
                     reject(new Error('the extension host did not answer'));
-                }, 30000),
+                }, message.type==='ccx:piPlugins'?180000:30000),
             };
             send(message);
         });
     }
 
-    function onAgentReply(d) {
+    function onHostReply(d) {
         var pending = mapReplies[d.seq];
         if (!pending) return;
         delete mapReplies[d.seq];
@@ -3043,7 +3480,7 @@
     }
 
     function providerRows(now) {
-        var list = state.profiles || [];
+        var list = profilesFor(providerTab());
         var rows = [];
         for (var i = 0; i < list.length; i++) {
             var p = list[i];
@@ -3075,12 +3512,10 @@
             if (r.name === active) row.setAttribute('data-ccx-prov-active', '1');
             row.title = [r.name, r.endpoint, r.model, r.age ? 'checked ' + r.age + ' ago' : 'never probed']
                 .filter(Boolean)
-                .join(' · ') + '\nClick to open ~/.claude/profiles/' + r.name + '.json';
-            // Every answer this list gives ends in the same place — the profile file: a placeholder
-            // left in a credential, a model that needs remapping, an endpoint that moved. The host
-            // opens it; the page only names which one, and the overlay gets out of the way.
+                .join(' · ') + (isPi(r.name) ? '\nClick to choose a model' : '\nClick to open ~/.claude/profiles/' + r.name + '.json');
             row.onclick = (function (name) {
                 return function () {
+                    if (isPi(name)) return openModelPicker(providerName(name));
                     send({ type: 'ccx:openProfile', name: name });
                     closePicker();
                 };
@@ -3104,7 +3539,7 @@
             }
             var name = document.createElement('span');
             name.className = 'ccx-prov-name';
-            name.textContent = r.name;
+            name.textContent = providerName(r.name);
             var age = document.createElement('span');
             age.className = 'ccx-prov-age';
             age.textContent = r.age || 'never';
@@ -3114,6 +3549,399 @@
             row.appendChild(head);
             host.appendChild(row);
         }
+    }
+
+    var PROVIDER_TAB_KEY = 'ccx.providers.tab';
+    function providerTab() {
+        if (state.piAvailable===false) return 'claude';
+        try { return window.localStorage.getItem(PROVIDER_TAB_KEY) === 'pi' ? 'pi' : 'claude'; } catch (e) { return 'claude'; }
+    }
+    function rememberProviderTab(tab) {
+        try { window.localStorage.setItem(PROVIDER_TAB_KEY, tab === 'pi' ? 'pi' : 'claude'); } catch (e) {}
+    }
+    var pendingSlash = null, piCommands = [], slashNames = new Map(), slashStock = [], slashLoad;
+    function loadPiCommands() {
+        if (state.piAvailable===false) return Promise.reject(Error(piMissing));
+        const epoch = launchEpoch;
+        if (slashLoad?.epoch === epoch) return slashLoad.promise;
+        const promise = askHost({type:'ccx:commands'}).then(reply=>{
+            if (epoch !== launchEpoch) throw Error('The receiving chat changed.');
+            piCommands = reply.commands || [];
+            refreshEffort();
+            return piCommands;
+        }).finally(()=>{if (slashLoad?.promise===promise) slashLoad=null;});
+        slashLoad={epoch,promise};
+        return promise;
+    }
+    function slashCommands(stock,session) {
+        if (!effortSignal && session?.effortLevel?.peek) effortSignal = new session.effortLevel.constructor(0);
+        slashStock=stock;
+        if (!usesPi()) return stock;
+        const {shared,extra}=piSlashCatalog(stock,piCommands);
+        slashNames=new Map(extra.map(cmd=>[cmd.name,cmd.original]));
+        return shared.concat(extra);
+    }
+    // Only editor actions that operate on the shared conversation belong to both CLIs.
+    const sharedSlash = new Set(['compact','clear','help','plan','permissions','hooks','mcp','copy','resume','fork','export','new']);
+    const piActions = {
+        model:'Choose a Pi provider or model',
+        thinking:'Show Pi thinking levels or set /thinking <level>',
+        session:'Show the active Pi route and thinking level',
+        reload:'Refresh Pi commands, skills and prompt templates',
+    };
+    function piSlashCatalog(stock,commands) {
+        const shared=stock.filter(c=>sharedSlash.has(c.name) && c.builtin || c.name?.startsWith('mcp__'));
+        const reserved=new Set([...sharedSlash,...Object.keys(piActions)]);
+        for (const row of stock) for (const name of [row.name,...(row.aliases || [])]) reserved.add(name);
+        for (const [name,description] of Object.entries(piActions)) shared.push({name,description,menuDescription:'Pi · '+description,builtin:false});
+        const extra=commands.map(cmd=>{
+            let name=cmd.name;
+            while(reserved.has(name)) name='pi:'+name;
+            reserved.add(name);
+            return {name,original:cmd.name,description:cmd.description || cmd.name,menuDescription:'Pi · '+cmd.source,builtin:false};
+        });
+        return {shared,extra};
+    }
+    function slashSections(sections) {
+        const rows=sections['Slash Commands'];
+        if (!usesPi() || !rows) return sections;
+        const seen=new Set();
+        const visible=rows.filter(row=>{
+            const name=row.label.slice(1);
+            if (seen.has(name) || !(sharedSlash.has(name) || Object.hasOwn(piActions,name) || slashNames.has(name) || name.startsWith('mcp__'))) return false;
+            seen.add(name);
+            return true;
+        });
+        return {...sections,'Slash Commands':visible};
+    }
+    function piSlashRows(commands,query) {
+        const {extra}=piSlashCatalog(slashStock,commands);
+        const rows=new Map();
+        for (const row of registry?.sections?.get('Slash Commands') || []) {
+            const name=row.label.slice(1);
+            if (row.hidden || (!query && row.filterOnly) || !(sharedSlash.has(name) || name.startsWith('mcp__'))) continue;
+            rows.set(row.label,{...row,menuDescription:'Shared · '+(row.description || row.menuDescription || name)});
+        }
+        for (const [name,description] of Object.entries(piActions)) rows.set('/'+name,{id:'pi:'+name,label:'/'+name,description,menuDescription:'Pi · '+description,localPi:true});
+        for (const cmd of extra) rows.set('/'+cmd.name,{...cmd,id:'pi:'+cmd.name,label:'/'+cmd.name,piCommand:true});
+        return [...rows.values()].sort((a,b)=>a.label.localeCompare(b.label));
+    }
+    function runPiAction(text) {
+        if (!usesPi() || typeof text!=='string') return false;
+        const match=/^\s*\/(model|thinking|session|reload)(?:\s+([\s\S]*))?$/.exec(text);
+        if (!match) return false;
+        const [,name,arg='']=match;
+        if (name==='model') {
+            if (!arg) openModelPicker();
+            else {
+                const slash=arg.indexOf('/');
+                const profile=slash>0 && state.profiles.some(p=>p.name==='pi:'+arg.slice(0,slash)) ? 'pi:'+arg.slice(0,slash) : state.active;
+                const id=profile===state.active && !arg.startsWith(providerName(profile)+'/') ? arg : arg.slice(slash+1);
+                if (!id || /\s/.test(id) || sessionObj?.busy?.value) toast('Use /model [provider/]model when the chat is idle.');
+                else applyProfile(profile,id);
+            }
+        } else if (name==='thinking') {
+            const levels=piEffort?.levels || [];
+            if (arg && levels.includes(arg)) requestEffort(arg);
+            else toast('Pi thinking: '+(piEffort?.level || 'unconfirmed')+' · '+(levels.join(', ') || 'No confirmed levels'));
+        } else if (name==='session') {
+            toast('Pi · '+providerName(state.active)+' · '+state.sessionModel+' · '+(piEffort?.level || 'unconfirmed'));
+        } else loadPiCommands().then(()=>toast('Pi command catalog refreshed.'),err=>toast(err.message));
+        return true;
+    }
+    function slashInput(text) {
+        if (!usesPi() || typeof text!=='string') return text;
+        const match=/^\s*\/([^\s]+)/.exec(text);
+        const name=match && slashNames.get(match[1]);
+        if (!name) return text;
+        const command='[Pi command] /'+name+text.slice(match[0].length);
+        pendingSlash={route:route?.effortKey,text:command,source:piCommands.find(c=>c.name===name)?.source};
+        return command;
+    }
+    function piFiles(kind,close) {
+        if (!usesPi()) return;
+        const key=route?.effortKey;
+        const current=()=>isPi(state.active) && state.piAvailable!==false && key && key===route?.effortKey && route.profile===state.active;
+        const request=(action,id)=>askHost({type:'ccx:piFiles',kind,action,id,route:key});
+        const memory=kind==='memory';
+        const data=(files,notice)=>({files,notice,folders:[],auto_memory:{},auto_dream:{shown:false}});
+        return {kind:'instructions',key:key+':'+kind,title:memory?'Memory · Pi':'Instructions · Pi',
+            async load() {
+                if (state.piAvailable===false) return data([],piMissing);
+                if (!current()) return data([],'Wait for the Pi chat to connect, then reopen this dialog.');
+                try {
+                    if (memory) {
+                        const commands=await loadPiCommands();
+                        if (!current()) throw Error('Chat changed. Reopen the dialog.');
+                        const files=commands.filter(c=>c.source==='extension' && ['memory','pi-memory'].includes(c.name)
+                            && commands.filter(other=>other.name===c.name).length===1)
+                            .map(c=>({kind:'other',label:'/'+c.name,path:c.name,description:c.description || 'Run Pi extension command'}));
+                        return data(files,files.length ? undefined : 'Memory unavailable. No enabled Pi extension exposes /memory or /pi-memory.');
+                    }
+                    const {files}=await request('list');
+                    if (!current()) throw Error('Chat changed. Reopen the dialog.');
+                    return data(files);
+                } catch (err) { return data([],err.message); }
+            },
+            async onOpenFile(row) {
+                if (!current()) return toast('Chat changed. Reopen the dialog.');
+                if (memory) {
+                    if (!piCommands.some(c=>c.source==='extension' && c.name===row.path) || !sessionObj?.send || sessionObj.busy?.value)
+                        return toast('Memory command unavailable. Reopen Memory when the chat is idle.');
+                    const cmd=piSlashCatalog(slashStock,piCommands).extra.find(c=>c.original===row.path);
+                    if (!cmd) return toast('Memory command unavailable.');
+                    slashCommands(slashStock);
+                    const text=slashInput('/'+cmd.name);
+                    if (!pendingSlash || pendingSlash.source!=='extension' || pendingSlash.text!==text) return toast('Memory command changed.');
+                    close?.();
+                    return sessionObj.send(text);
+                }
+                try { await request('open',row.id); } catch(err) { toast(err.message); }
+            },
+        };
+    }
+    function usesPi() {
+        if (effortSignal) void effortSignal.value;
+        return state.piAvailable && isPi(state.active);
+    }
+    function slashView(render,Dialog,Filter,List,useState,useEffect,filter) {
+        return function PiSlash({onClose}) {
+            const [query,setQuery]=useState('');
+            const [data,setData]=useState({loading:true});
+            useEffect(()=>{
+                let live=true;
+                loadPiCommands().then(rows=>{if(live)setData({rows});},err=>{if(live)setData({error:err.message});});
+                return ()=>{live=false;};
+            },[]);
+            const items=piSlashRows(data.rows || [],query.trim());
+            return render(Dialog,{title:'Slash commands',onClose,maxWidth:600,children:[
+                render(Filter,{value:query,onChange:setQuery,placeholder:'Filter commands…',autoFocus:true}),
+                data.error && render('div',{role:'alert',children:data.error}),
+                render(List,{commands:filter(items,query),emptyMessage:data.loading?'Loading Pi commands…':query.trim()?'No matching commands':'No commands available in this chat.',onSelect:row=>{
+                    if (row.localPi) {
+                        if (!isPi(state.active)) return toast('Switch this chat to Pi before running Pi commands.');
+                        onClose();
+                        return runPiAction(row.label);
+                    }
+                    if (!row.piCommand) {
+                        const action=registry?.commandActions?.get(row.id);
+                        if (!action) return toast('Command unavailable. Reopen Slash commands.');
+                        onClose();
+                        return registry.executeCommand ? registry.executeCommand(row.id) : action();
+                    }
+                    if (!isPi(state.active)) return toast('Switch this chat to Pi before running Pi commands.');
+                    slashCommands(slashStock);
+                    if (slashNames.get(row.name)!==row.original || !sessionObj?.send) return toast('Pi command unavailable.');
+                    onClose();
+                    sessionObj.send(slashInput(row.label));
+                }})]});
+        };
+    }
+    function mcpTab(initial) {
+        if (state.piAvailable===false) return 'claude';
+        if (initial) return (state.piServerNames || []).includes(initial) ? 'pi' : 'claude';
+        return isPi(state.active) ? 'pi' : 'claude';
+    }
+    function mcpInitial(initial,tab) {
+        if (!initial || mcpTab(initial) !== tab) return undefined;
+        return tab === 'pi' ? initial.slice(3) : initial;
+    }
+    function mcpTabs(render,tab,select,label) {
+        if (!state.piAvailable) return null;
+        return render('div',{className:'ccx-prov-tabs',role:'tablist','aria-label':label || 'MCP CLI',children:
+            ['claude','pi'].map(function (id) {
+                return render('button',{type:'button',className:'ccx-tab',role:'tab','aria-selected':tab===id,
+                    'data-active':tab===id?'1':'0',onClick:function(){select(id);},children:id==='pi'?'Pi':'Claude'},id);
+            })});
+    }
+    let packageOperation=null;
+    const packageListeners=new Set();
+    const packageVerbs={install:['Installing','Installed'],remove:['Removing','Removed'],update:['Updating','Updated']};
+    function packageBusy(op) { return op?.phase==='confirm' || op?.phase==='running'; }
+    function packageStatus(op) {
+        const verbs=packageVerbs[op.action];
+        const label=op.phase==='confirm'?'Awaiting confirmation':op.phase==='failed'?'Failed to '+op.action:
+            op.phase==='cancelled'?'Cancelled':verbs[op.phase==='done'?1:0];
+        return `${label} ${op.source} · ${op.scope}${packageBusy(op)?'…':''}`;
+    }
+    function piPluginKey() {
+        if (!usesPi()) return activeChannelId ? 'claude:'+activeChannelId : null;
+        if (state.piAvailable===false) return 'missing';
+        return route?.profile===state.active && route.effortKey || 'connecting';
+    }
+    function piHooksView(render, styles, useState, useEffect, plugins=false) {
+        if (plugins) styles={...styles,eventHeading:styles.sectionHeader,eventGroup:styles.pluginItem,
+            hookRow:styles.pluginInfo,sourceBadge:styles.pluginMeta,
+            hint:styles.pluginDescription,warningBanner:styles.errorState,footer:styles.noticeLine};
+        return function PiHooks({section='plugins'}={}) {
+            const market=plugins && section==='marketplaces';
+            const key=plugins && piPluginKey();
+            const [data,setData] = useState({busy:true,rows:[]});
+            const op=plugins && packageOperation;
+            async function load(action,row) {
+                if (plugins && packageVerbs[action] && packageBusy(packageOperation)) return;
+                setData({...data,busy:true,action,error:null});
+                try {
+                    if (plugins && (!key || key!==piPluginKey() || key==='missing' || key==='connecting'))
+                        throw Error(key==='missing'?piMissing:'Wait for the Pi chat to connect and reopen Manage Plugins.');
+                    const reply = await askHost({type:plugins?'ccx:piPlugins':'ccx:piHooks',action,id:row?.id,enabled:!row?.enabled,
+                        ...(plugins?{route:key,scope:row?.scope,source:row?.source,query:row?.query,page:row?.page,name:row?.name}:{})});
+                    if (plugins && key!==piPluginKey()) return;
+                    if (plugins && reply.operation && !(packageOperation?.id===reply.operation.id && !packageBusy(packageOperation))) packageOperation=reply.operation;
+                    setData({...data,...reply,busy:false,error:null,failedPage:null});
+                    if (reply.rows && !['list','edit'].includes(action) && usesPi()) loadPiCommands().catch(err=>toast(err.message));
+                } catch (err) { setData({...data,busy:false,error:err.message,failedPage:action==='gallery'?row:null}); }
+            }
+            useEffect(()=>{
+                if (market) load('gallery',{}); else load('list');
+                if (!plugins) return;
+                let live=true;
+                function notify(event) {
+                    setData(prev=>({...prev}));
+                    if (event?.phase==='done' && key===piPluginKey()) {
+                        askHost({type:'ccx:piPlugins',route:key,action:'list'}).then(reply=>{
+                            if (live && key===piPluginKey()) setData(prev=>({...prev,packages:reply.packages,rows:reply.rows}));
+                        }).catch(()=>{});
+                    }
+                }
+                packageListeners.add(notify);
+                return ()=>{live=false;packageListeners.delete(notify);};
+            },[market,key]);
+            const nodes = [];
+            const actions=(...children)=>render('div',{className:styles.pluginActions,style:{flexWrap:'wrap',marginLeft:0},children:children.filter(Boolean)});
+            const matches=text=>String(text).toLowerCase().includes((data.filter || '').toLowerCase().trim());
+            if (op) nodes.push(render('div',{role:'status','aria-live':'polite','aria-busy':packageBusy(op),
+                className:'ccx-package-status',children:packageStatus(op)}));
+            if (plugins && !market) nodes.push(render('div',{className:styles.searchContainer,children:
+                render('input',{type:'text',className:styles.searchInput,placeholder:'Search plugins…',value:data.filter || '',disabled:data.busy,
+                    onInput:e=>setData({...data,filter:e.target.value})})}));
+            if (data.error) nodes.push(render('div',{className:styles.warningBanner,role:'alert',children:data.error}));
+            if (data.busy && !op) nodes.push(render('div',{className:styles.loadingText,children:plugins && packageVerbs[data.action]?'Awaiting confirmation…':plugins?'Loading Pi plugins…':'Loading Pi hooks…'}));
+            if (plugins) {
+                const button=(label,action,row)=>{
+                    const locked=!!packageVerbs[action] && packageBusy(op);
+                    const active=locked && action===op.action && row.scope===op.scope && row.source===op.source;
+                    return render('button',{type:'button',className:styles.actionButton,disabled:data.busy || locked,
+                        onClick:()=>load(action,row),children:active?(op.phase==='confirm'?'Confirm…':packageVerbs[action][0]+'…'):label});
+                };
+                const search=(query,page=1)=>load('gallery',{query,page});
+                if (data.failedPage) nodes.push(button('Open this page on pi.dev','openGallery',data.failedPage));
+                if (market && !data.gallery && data.error) nodes.push(button('Retry','gallery',{}));
+                if (market && data.gallery) {
+                    const {items,query,page,next}=data.gallery;
+                    nodes.push(render('form',{className:'ccx-pi-installs',onSubmit:e=>{e.preventDefault();if(!data.busy)search(e.currentTarget.elements.query.value);},children:[
+                        render('input',{name:'query',type:'search',maxLength:120,defaultValue:query,placeholder:'Search pi.dev packages',className:styles.searchInput,style:{flex:'1 1 160px',minWidth:0},'aria-label':'Search pi.dev packages'}),
+                        render('button',{type:'submit',className:styles.actionButton,disabled:data.busy,children:'Search'})]}));
+                    if (!items.length) nodes.push(render('div',{className:styles.emptyState,children:'No matching packages.'}));
+                    for (const item of items) {
+                        const source='npm:'+item.name;
+                        nodes.push(render('div',{className:styles.eventGroup,children:[
+                            render('div',{className:styles.pluginInfo+' ccx-pi-info',children:[
+                                render('button',{type:'button',className:'ccx-pi-file',title:'Open on pi.dev',onClick:()=>load('details',item),children:item.name}),
+                                render('div',{className:styles.hint,children:item.description})]}),
+                            actions(...(data.scopes || []).map(scope=>(data.packages || []).some(p=>p.scope===scope && (p.source===source || p.source.startsWith(source+'@')))
+                                ? render('span',{className:styles.pluginMeta,children:scope+' · Configured'}) : button('Install · '+scope,'install',{source,scope})))
+                        ]},item.name));
+                    }
+                    nodes.push(render('div',{className:'ccx-pi-installs',children:[page>1 && button('Previous','gallery',{query,page:page-1}),
+                        render('span',{children:'Page '+page}),next && button('Next','gallery',{query,page:page+1})]}));
+                }
+                if (!market) {
+                    nodes.push(render('div',{className:styles.eventHeading,children:'Pi packages'}));
+                    if (data.scopes?.length) nodes.push(render('div',{className:'ccx-pi-installs',children:data.scopes.map(scope=>button('Install npm package · '+scope,'install',{scope}))}));
+                    for (const row of (data.packages || []).filter(row=>matches(row.source))) nodes.push(render('div',{className:styles.eventGroup,children:[
+                        render('span',{className:styles.pluginInfo+' ccx-pi-info',children:row.source+' · '+row.scope+(row.installed===false?' · Not found in managed folder':'')}),
+                        row.manageable && actions(row.scope==='User' && button('Update','update',row),button('Remove','remove',row))]}));
+                    if (data.filter && !data.rows.some(row=>matches([row.name,...row.events].join(' '))) && !(data.packages || []).some(row=>matches(row.source))) nodes.push(render('div',{className:styles.emptyState,children:'No matching plugins'}));
+                }
+            }
+            if (!market) {
+                if (!data.busy && !data.error && !data.filter && !data.rows.length) nodes.push(render('div',{className:styles.emptyState,children:'No local Pi extensions found.'}));
+                for (const scope of ['Project','User']) {
+                    const rows = data.rows.filter(row=>row.scope===scope && matches([row.name,...row.events].join(' ')));
+                    if (!rows.length) continue;
+                    nodes.push(render('div',{className:styles.eventHeading,children:scope+' ('+rows.length+')'},scope));
+                    for (const row of rows) {
+                        const status = row.invalid ? 'Cannot inspect' : row.changed ? 'Changed — disabled' : row.enabled ? 'Enabled' : 'Disabled';
+                        if (plugins) {
+                            nodes.push(render('div',{className:styles.eventGroup,children:[
+                                render('div',{className:styles.pluginInfo+' ccx-pi-info',children:[
+                                    render('button',{type:'button',className:'ccx-pi-file',disabled:data.busy,onClick:()=>load('edit',row),title:'Open in editor',children:row.name}),
+                                    render('span',{className:styles.sourceBadge,children:status}),
+                                    render('div',{className:styles.hint,children:row.events.join(' · ') || 'No static event names detected'})]}),
+                                actions(render('button',{type:'button',className:styles.actionButton,disabled:data.busy || row.invalid,onClick:()=>load('toggle',row),children:row.enabled?'Disable':'Enable'}))
+                            ]},row.id));
+                            continue;
+                        }
+                        nodes.push(render('div',{className:styles.eventGroup,children:[
+                            render('button',{type:'button',className:styles.hookRow,disabled:data.busy,onClick:()=>load('edit',row),title:'Open in editor',children:[
+                                render('span',{className:styles.commandText,children:row.name}),render('span',{className:styles.sourceBadge,children:status})]}),
+                            render('div',{className:styles.hint,children:row.events.join(' · ') || 'No static event names detected'}),
+                            render('button',{type:'button',className:'ccx-tab',disabled:data.busy || row.invalid,onClick:()=>load('toggle',row),children:row.enabled?'Disable':'Enable'})
+                        ]},row.id));
+                    }
+                }
+                nodes.push(render('div',{className:plugins?styles.footer+' ccx-pi-footer':styles.footer,children:[render('span',{className:styles.hint,children:'Click a file to edit. Changes apply to the next Pi request. Claude hooks still govern tool execution.'}),
+                    render('button',{type:'button',className:plugins?styles.actionButton:'ccx-tab',disabled:data.busy,onClick:()=>load('list'),children:'Refresh'})]}));
+            }
+            return render('div',{className:plugins?styles.pluginList+' ccx-pi-plugins':undefined,children:nodes});
+        };
+    }
+    function mcpOperations(tab,native) {
+        if (!state.piAvailable && tab==='claude') return native;
+        if (tab !== 'pi') return new Proxy(native,{get(target,key) {
+            if (key==='getMcpServers') return async function () {
+                var result=await target.getMcpServers();
+                if (!result.mcpServers) return result;
+                return {...result,mcpServers:result.mcpServers.filter(s=>!(state.piServerNames||[]).includes(s.name))};
+            };
+            var value=target[key];
+            return typeof value==='function' ? value.bind(target) : value;
+        }});
+        function invoke(action,name,scope,value) { return askHost({type:'ccx:piMcp',action,name,scope,value}); }
+        function auth() { return Promise.reject(new Error('Manage Pi OAuth with pi mcp login or pi mcp logout in the terminal.')); }
+        return {
+            getMcpServers:()=>invoke('list'), hasOpenChannel:()=>isPi(state.active),
+            reconnectMcpServer:name=>invoke('reconnect',name),
+            setMcpServerEnabled:(name,enabled)=>invoke('toggle',name,null,enabled),
+            addMcpServer:(name,scope,form)=>invoke('add',name,scope,form),
+            removeMcpServer:(name,scope)=>invoke('remove',name,scope),
+            authenticateMcpServer:auth, clearMcpServerAuth:auth, submitMcpOAuthCallbackUrl:auth,
+        };
+    }
+    function providerTabs() {
+        var tabs = document.createElement('div');
+        tabs.className = 'ccx-prov-tabs';
+        var active = providerTab();
+        [{ id: 'claude', label: 'Claude' }, { id: 'pi', label: 'Pi' }].forEach(function (item) {
+            var btn = document.createElement('button');
+            btn.className = 'ccx-tab';
+            btn.type = 'button';
+            btn.textContent = item.label;
+            btn.setAttribute('data-ccx-provider-tab', item.id);
+            btn.setAttribute('data-active', active === item.id ? '1' : '0');
+            btn.onclick = function (e) {
+                e.stopPropagation();
+                rememberProviderTab(item.id);
+                if (item.id === 'pi') ensurePiHealth();
+                var side = document.querySelector('.ccx-side-section');
+                if (side) { side.removeAttribute('data-ccx-stamp'); decorateSidebar(); }
+                if (overlayKind === 'health') openHealth();
+            };
+            tabs.appendChild(btn);
+        });
+        return tabs;
+    }
+    var piHealthRequested = false;
+    function ensurePiHealth() {
+        if (piHealthRequested) return;
+        piHealthRequested = true;
+        send({ type: 'ccx:piHealth' });
+    }
+    function paintProviderPanel(host, tab, active) {
+        if (!host) return;
+        if (tab === 'pi') ensurePiHealth();
+        paintProviders(host,providerRows(state.now || Date.now()),active);
     }
 
     // --- The same verdicts as a sidebar section -------------------------------------------------
@@ -4646,10 +5474,12 @@
         link.onclick = openHealth;
         head.appendChild(link);
         section.appendChild(head);
+        if (state.piAvailable) section.appendChild(providerTabs());
 
         var list = document.createElement('div');
         list.className = 'ccx-prov-list ccx-side-body';
         section.appendChild(list);
+        section.__ccxList = list;
         section.setAttribute('data-ccx-open', collapsedPref() ? '0' : '1');
         return section;
     }
@@ -4659,12 +5489,15 @@
             var stack = sidebarStack();
             if (!stack) return;
             var rows = providerRows(state.now || Date.now());
-            if (!rows.length) return;
-
             var section = null;
             var kids = stack.parent.children;
             for (var i = 0; i < kids.length; i++)
                 if (String(kids[i].className).indexOf('ccx-side-section') > -1) section = kids[i];
+            if (section && (!state.profiles.length || !!section.querySelector('.ccx-prov-tabs')!==state.piAvailable)) {
+                section.remove();
+                section=null;
+            }
+            if (!state.profiles.length) return;
             if (!section) {
                 section = buildSidebarSection(stack);
                 try {
@@ -4682,19 +5515,23 @@
                 known++;
                 if (rows[j].state !== 'ok') down++;
             }
-            var stamp = tallyText(rows) + '|' + rows.map(function (r) {
-                return r.name + ';' + r.state + ';' + r.age + ';' + r.note + ';' + (r.icon ? '1' : '0');
-            }).join('|');
+            var tab = providerTab();
+            var stamp = JSON.stringify([tab, state.active, rows]);
             if (section.getAttribute('data-ccx-stamp') === stamp) return;
             section.setAttribute('data-ccx-stamp', stamp);
 
+            var tabs = section.querySelector('.ccx-prov-tabs');
+            if (tabs) {
+                var btns = tabs.querySelectorAll('[data-ccx-provider-tab]');
+                for (var b = 0; b < btns.length; b++) btns[b].setAttribute('data-active', btns[b].getAttribute('data-ccx-provider-tab') === tab ? '1' : '0');
+            }
             var link = section.children[0].children[1];
             if (link) {
-                link.textContent = known ? (down ? down + ' down' : 'all ok') : 'no checks yet';
-                link.setAttribute('data-ccx-down', down ? '1' : '0');
-                link.title = 'Provider status — open the full list';
+                    link.textContent = known ? (down ? down + ' down' : 'all ok') : 'no checks yet';
+                    link.setAttribute('data-ccx-down', down ? '1' : '0');
+                    link.title = 'Provider status — open the full list';
             }
-            paintProviders(section.children[1], rows, state.active);
+            paintProviderPanel(section.__ccxList || section.querySelector('.ccx-side-body'), tab, state.active);
         } catch (e) {
             /* a sidebar without the section is not a broken sidebar */
         }
@@ -5988,7 +6825,10 @@
     }
 
     window.__ccx = {
+        effortControls: effortControls,
+        mcpTab, mcpInitial, mcpTabs, mcpOperations, piHooksView, piPluginKey, piFiles, slashView, slashInput, slashCommands, usesPi, runPiAction, slashSections,
         modelLabel: modelLabel,
+        modelPillLabel: modelPillLabel,
         openModelPicker: openModelPicker,
         onRegistry: function (host, jsxFactory, session) {
             // The session is refreshed even when the rest is already wired: this hook fires on every
@@ -6051,6 +6891,22 @@
         '.ccx-model{margin-left:auto;opacity:.6;font-size:11px}',
         '.ccx-star{margin-left:8px;opacity:.55;cursor:pointer}',
         '.ccx-star:hover{opacity:1}',
+        '.ccx-prov-icon{width:16px;height:16px;flex:0 0 auto;border-radius:3px;object-fit:contain}',
+        '.ccx-prov-tabs{display:flex;gap:4px;padding:2px 4px 6px}',
+        '.ccx-package-status{position:sticky;top:0;z-index:2;background:var(--app-primary-background,var(--vscode-editor-background));color:var(--vscode-foreground);padding:9px 8px;margin-bottom:8px;border-bottom:2px solid var(--vscode-focusBorder);overflow-wrap:anywhere}',
+        '.ccx-package-status[aria-busy=true]::before{content:"";display:inline-block;width:10px;height:10px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;vertical-align:middle;margin-right:8px;animation:ccx-package-spin .8s linear infinite}',
+        '@keyframes ccx-package-spin{to{transform:rotate(360deg)}}',
+        '@media(prefers-reduced-motion:reduce){.ccx-package-status[aria-busy=true]::before{animation:none}}',
+        '.ccx-pi-plugins{overflow-wrap:anywhere;min-width:0}',
+        '.ccx-pi-plugins>div:has(>.ccx-pi-info),.ccx-pi-plugins>.ccx-pi-footer,.ccx-pi-installs{display:flex;flex-wrap:wrap;align-items:flex-start;gap:8px 12px}',
+        '.ccx-pi-installs{margin-bottom:10px}',
+        '.ccx-pi-plugins .ccx-pi-info,.ccx-pi-footer>span{flex:1 1 190px;min-width:0;white-space:normal;overflow-wrap:anywhere}',
+        '.ccx-pi-plugins button{max-width:100%;white-space:normal;overflow-wrap:anywhere}',
+        '.ccx-pi-plugins .ccx-pi-file{appearance:none;background:transparent;color:var(--app-primary-foreground,var(--vscode-foreground));padding:0;border:none;text-align:left;font:inherit;font-weight:600;cursor:pointer;margin-right:8px}',
+        '.ccx-pi-file:hover{text-decoration:underline}',
+        '.ccx-pi-file:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:2px}',
+        '.ccx-tab{padding:3px 10px;border-radius:4px;border:1px solid var(--vscode-widget-border, transparent);background:transparent;color:var(--vscode-foreground);font:11px var(--vscode-font-family);cursor:pointer;opacity:.65}',
+        '.ccx-tab[data-active="1"]{opacity:1;background:var(--vscode-list-activeSelectionBackground, rgba(128,128,128,.25));border-color:var(--vscode-focusBorder, transparent)}',
         '.ccx-prov-tag{opacity:.7;font-size:11px;padding:1px 6px;border-radius:8px;color:var(--vscode-badge-foreground, var(--vscode-foreground));background:var(--vscode-badge-background);border:none}',
         '.ccx-side-link{margin-left:auto;align-self:center;cursor:pointer;font-family:var(--vscode-font-family)}',
         '.ccx-side-link:hover{opacity:1}',
@@ -6287,15 +7143,16 @@
             var result = value(name);
             return typeof result === 'string' && result ? result : null;
         }
-        var requestedModel = textValue('requestedModel') || textValue('modelSelection') || textValue('model');
+        var currentRoute = source === sessionObj && route && route.profile === state.active ? route : null;
+        var requestedModel = currentRoute?.model || textValue('requestedModel') || textValue('modelSelection') || textValue('model');
         var rawGeneration = value('providerGeneration');
         var generation = rawGeneration == null ? null : rawGeneration;
-        var servedModel = textValue('lastServedModel') || textValue('servedModel');
+        var servedModel = currentRoute ? currentRoute.served : textValue('lastServedModel') || textValue('servedModel');
         if (servedModel && !servedModelGenerations.has(sessionId)) servedModelGenerations.set(sessionId, generation);
         var servedGeneration = value('servedModelGeneration');
         if (servedGeneration == null && servedModelGenerations.has(sessionId)) servedGeneration = servedModelGenerations.get(sessionId);
         var execution = {
-            providerProfile: textValue('providerProfile'),
+            providerProfile: currentRoute?.profile || textValue('providerProfile'),
             requestedModel: requestedModel,
             servedModel: generation != null && servedGeneration != null && servedGeneration !== generation ? null : servedModel || null,
             providerGeneration: typeof generation === 'number' ? generation : null,
@@ -6317,6 +7174,7 @@
             var id = task.toolUseId;
             if (!nativeGenerations.has(sessionId + ':' + id)) nativeGenerations.set(sessionId + ':' + id, generation);
             var pinnedGeneration = nativeGenerations.get(sessionId + ':' + id);
+            var observed = source === sessionObj && childRoutes.get(id);
             var agentRecentTools = Array.isArray(task.recentTools)
                 ? task.recentTools.filter(function (tool) { return typeof tool === 'string'; }) : [];
             nativeAgents.push({
@@ -6328,8 +7186,8 @@
                 tokens: task.usage && task.usage.totalTokens || 0,
                 toolCalls: task.usage && task.usage.toolUses || 0,
                 recentTools: agentRecentTools,
-                execution: { providerProfile: null, requestedModel: null,
-                    servedModel: task.servedModelGeneration === pinnedGeneration && typeof task.servedModel === 'string' ? task.servedModel : null,
+                execution: { providerProfile: observed?.profile || null, requestedModel: typeof task.model === 'string' ? task.model : null,
+                    servedModel: observed ? observed.served : task.servedModelGeneration === pinnedGeneration && typeof task.servedModel === 'string' ? task.servedModel : null,
                     providerGeneration: typeof pinnedGeneration === 'number' ? pinnedGeneration : null,
                     servedModelGeneration: typeof task.servedModelGeneration === 'number' ? task.servedModelGeneration : null,
                     providerEvidence: pinnedGeneration == null ? 'unknown' : 'same-session-provider',

@@ -55,3 +55,19 @@ over the network.
 
 Your provider and, in subscription mode, OpenAI receive whatever you send them and handle it under their
 own privacy policies. The authors of this extension receive nothing and have no way to.
+
+## Pi package gallery
+
+Opening Marketplace on the Pi tab requests the public catalog from pi.dev. Submitting
+a search sends the search terms to pi.dev. Selecting a package name opens its public
+page in the browser. Confirmed npm installation and updates use Pi and its configured
+package registry. No chat transcript is attached to gallery requests.
+
+## Pi routing
+
+Selecting Pi routes the chat through an authenticated loopback adapter to the installed Pi CLI.
+The selected provider can receive prior conversation text, inline images, system instructions,
+tool definitions, arguments and results. Pi uses its own provider credentials. Tool definitions
+are passed through a temporary local file removed after startup or request cleanup. The adapter
+logs provider and model names, request sizes, timing and errors locally. Provider icons may be
+fetched from provider websites and cached locally. Pi availability checks use the CLI's auth check.

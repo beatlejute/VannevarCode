@@ -243,7 +243,8 @@ function anthropicToResponses(body, options = {}) {
                 content: [{ type: 'input_text', text: CODEX_AGENT_REMINDER }],
             });
     }
-    if (reasoningEffort) request.reasoning = { effort: reasoningEffort };
+    const effort = reasoningEffort ?? body.output_config?.effort;
+    if (effort && (reasoningEffort || ['low','medium','high','xhigh'].includes(effort))) request.reasoning = { effort };
 
     requestToolNames.set(request, toolNames);
     return request;

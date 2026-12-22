@@ -437,8 +437,8 @@ fromHost({ type: 'ccx:agentRuns', runs: [] });
 assert.equal(frameOf(mcpNode), null, 'a block with no run behind it keeps no frame');
 
 // Two live runs started with the same prompt do not share one frame.
-const twinA = toolNode({ ...mcpBlock, id: 'toolu_mcp_a' }, false);
-const twinB = toolNode({ ...mcpBlock, id: 'toolu_mcp_b' }, false);
+const twinA = toolNode({ ...mcpBlock, input:{...mcpBlock.input,profile:'p1'}, id: 'toolu_mcp_a' }, false);
+const twinB = toolNode({ ...mcpBlock, input:{...mcpBlock.input,profile:'p2'}, id: 'toolu_mcp_b' }, false);
 toolNodes = [twinA, twinB];
 fromHost({
     type: 'ccx:agentRuns',
@@ -447,6 +447,8 @@ fromHost({
         { session: 'dddddddd-1111-2222-3333-444444444444', profile: 'p2', prompt: 'review src/host.js', state: 'running', startedAt: 2, events: [{ k: 'text', t: 'two' }] },
     ],
 });
+assert.ok(linesOf(twinA).includes('ccx-agent-text:one'));
+assert.ok(linesOf(twinB).includes('ccx-agent-text:two'));
 assert.notDeepStrictEqual(linesOf(twinA), linesOf(twinB), 'two identical prompts must not be shown the same run');
 
 // --- 6. a delegate that delegates again ---------------------------------------------------------
@@ -490,7 +492,7 @@ assert.deepStrictEqual(
         'ccx-agent-prompt:start the full run',
         'ccx-agent-tool:mcp__vannevar__run_agent do the actual work',
         // the child's own header stays plain: its lines follow immediately, so a count would only repeat them
-        'ccx-agent-child:codex · sonnet — running · 55s',
+        'ccx-agent-child:codex · requested: sonnet — running · 55s',
         'ccx-agent-tool:Bash node run-all.mjs',
         'ccx-agent-text:scenario 3 of 12',
     ],

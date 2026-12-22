@@ -203,6 +203,152 @@ const PATCHES = [
         where: 'replace',
     },
     {
+        id: 'PATCH-WEBVIEW-MEMORY-SESSION', file: 'webview/index.js', optional: true,
+        find: /function ([\w$]+)\(\{kind:[\w$]+,load:[\w$]+,onOpenFile:[\w$]+,onOpenMemory:[\w$]+,onReadMemory:[\w$]+,onSaveMemory:[\w$]+,onDeleteMemory:[\w$]+,onOpenFolder:[\w$]+,onOpenUrl:[\w$]+,onSetSetting:[\w$]+,onClose:[\w$]+\}\)\{[\s\S]{1,5800}?([\w$]+)=([\w$]+)==="memory"\?"Memory":"Instructions";if\([\w$]+!==null\)return ([\w$]+)\(/,
+        replace: (found, component, title, kind, jsx) => {
+            const wrapper = `function ${component}(props){let pi=globalThis.__ccx?.piFiles?.(props.kind,props.onClose);` +
+                `return ${jsx}(__ccxMemoryBody,pi?{...props,...pi}:props,pi?.key??props.kind)}`;
+            return wrapper + found.replace(`function ${component}({`, 'function __ccxMemoryBody({title:__piTitle,')
+                .replace(/(let\[\w+,\w+\]=[\s\S]*?\[\w+,([\w$]+)\]=[\w$]+\(null\),\[\w+,\w+\]=[\w$]+\(\),[\s\S]*?)(if\([\w$]+\(([\w$]+)\),!)/,'$1if(__piTitle)$2($4.notice??null);$3')
+                .replace(`${title}=${kind}==="memory"?"Memory":"Instructions"`,`${title}=__piTitle??(${kind}==="memory"?"Memory":"Instructions")`);
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-MEMORY-LABELS', file: 'webview/index.js', optional: true,
+        find: /id:"memory",label:"Memory",description:"View and manage what Claude remembers about this project"[\s\S]{1,180}?id:"instructions",label:"Instructions",description:"Edit CLAUDE.md files"/,
+        replace: found => found.replace('description:"View and manage', 'description:globalThis.__ccx?.usesPi?.()?"Check enabled Pi memory commands":"View and manage')
+            .replace('description:"Edit CLAUDE.md files"','description:globalThis.__ccx?.usesPi?.()?"Edit Pi context and system prompt files":"Edit CLAUDE.md files"'),
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-SLASH-SESSION', file: 'webview/index.js', optional: true,
+        find: /function ([\w$]+)\(\{commandRegistry:[\w$]+,onSelect:[\w$]+,onClose:[\w$]+,skills:[\w$]+,skillsFirst:[\w$]+=!1\}\)\{let\[[\w$]+,[\w$]+\]=([\w$]+)\(""\)[\s\S]{1,250}?\.current=[\w$]+,([\w$]+)\(\(\)=>\{[\s\S]{1,2400}?return ([\w$]+)\(([\w$]+),\{title:"Slash commands",[\s\S]{1,310}?children:\[[\w$]+\(([\w$]+),\{value:[\s\S]{1,310}?:[\w$]+\(([\w$]+),\{commands:[\s\S]{1,160}?filter\(\([\w$]+\)=>([\w$]+)\(\[/,
+        replace: (found, component, useState, useEffect, jsx, dialog, filter, list, search) => {
+            const wrapper = `function ${component}(props){let api=globalThis.__ccx,` +
+                `[PiView]=${useState}(()=>api?.slashView?.(${jsx},${dialog},${filter},${list},${useState},${useEffect},${search}));` +
+                `return api?.usesPi?.()&&PiView?${jsx}(PiView,{onClose:props.onClose}):${jsx}(__ccxClaudeSlash,props)}`;
+            return wrapper + found.replace(`function ${component}({`, 'function __ccxClaudeSlash({');
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-SLASH-LIST', file: 'webview/index.js', optional: true,
+        find: /let ([\w$]+)=([\w$]+)\.drawnClaudeConfig\.value\?\.commands\?\?\[\];(?=[\w$]+\([\w$]+\.commandRegistry,\1,)/,
+        replace: (found, rows, session) => found + `${rows}=globalThis.__ccx?.slashCommands?.(${rows},${session})??${rows};`,
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-SLASH-SECTIONS', file: 'webview/index.js', optional: true,
+        find: /\.withoutHelpRow\(([\w$]+\([\w$]+,[\w$]+,[\w$]+\))\):\1(?=,\[[\w$,]+\]\))/,
+        replace: (found, call) => found.replaceAll(call,`(globalThis.__ccx?.slashSections?.(${call})??${call})`),
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-SLASH-SUBMIT', file: 'webview/index.js', optional: true,
+        find: /([\w$]+)=([\w$]+)\.trim\(\),([\w$]+)=\1\.startsWith\("\/"\)&&![\w$]+\(\1\);if\(\3\)\{let [\w$]+=[\w$]+\(\1,\{advertised:/,
+        replace: (found, trimmed, text, flag) => `${trimmed}=(${text}=globalThis.__ccx?.slashInput?.(${text})??${text}).trim()` + found.slice(found.indexOf(',')).replace(`if(${flag})`, `if(globalThis.__ccx?.runPiAction?.(${trimmed}))return;if(${flag})`),
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-PLUGINS-SESSION', file: 'webview/index.js', optional: true,
+        find: /function ([\w$]+)\(\{context:[\w$]+,operations:[\w$]+,onClose:[\w$]+,onRestartNeeded:[\w$]+\}\)\{[\w$]+\(\);let\[[\w$]+,[\w$]+\]=([\w$]+)\("plugins"\),[\s\S]{1,180}?;([\w$]+)\(\(\)=>\{[\s\S]{1,48000}?children:([\w$]+)\("div",\{className:([\w$]+)\.dialog,[\s\S]{1,600}?"Manage Plugins"[\s\S]{1,400}?null\]\}\),[\s\S]{1,2100}?\.content,[\s\S]{1,260}?\):[\w$]+\(\)\}\),/,
+        replace: (found,component,useState,useEffect,jsx,styles) => {
+            const wrapper=`function ${component}(props){let api=globalThis.__ccx,key=api?.piPluginKey?.(),` +
+                `[tab,select]=${useState}(()=>api?.mcpTab?.()??"claude"),` +
+                `[PiView]=${useState}(()=>api?.piHooksView?.(${jsx},${styles},${useState},${useEffect},true));` +
+                `return ${jsx}(__ccxPluginDialog,{...props,__select:select,__pi:tab==="pi"?PiView:null},tab==="pi"?"pi:"+key:tab)}`;
+            const native=found.replace(`function ${component}({`,'function __ccxPluginDialog({__select,__pi,')
+                .replace(/(=>\{)([\w$]+\(\)\.then\(\(\)=>\{[\w$]+\(\)\}\)\},\[\]\))/, '$1if(__pi)return;$2')
+                .replace(/=>\{(let [\w$]+=[\w$]+\.pendingPluginInstall\.value)/, '=>{if(__pi)return;$1')
+                .replace(/(=\(\)=>\{)switch\(([\w$]+)\)\{case"plugins":case"builtin":/,`$1if(__pi)return ${jsx}(__pi,{section:$2},$2);switch($2){case"plugins":case"builtin":`)
+                .replace(/(\?"Plugins":"Manage Plugins"[\s\S]{1,400}?null\]\}\),)/,`$1globalThis.__ccx?.mcpTabs?.(${jsx},__pi?"pi":"claude",__select,"Plugins CLI"),`)
+                .replace(/(=\([\w$]+\)=>)([\w$]+\(\)\?[\w$]+===[\w$]+\|\|[\w$]+\.current>0)/,'$1__pi?void 0:$2')
+                .replace(/,([\w$]+\("button",\{ref:[\w$]+,className:`[^`]*==="builtin")/,',!__pi&&$1')
+                .replace(/([\w$]+)\.pluginReloadFailed\.value\|\|([\w$]+)\.pluginOptionsNeedRestart\.value/,'!__pi&&($1.pluginReloadFailed.value||$2.pluginOptionsNeedRestart.value)');
+            if (native.split('if(__pi)return;').length!==3 || !native.includes('(__pi,{section:') || !native.includes('Plugins CLI') || !native.includes(',!__pi&&')) throw Error('Plugin dialog anchors changed');
+            return wrapper+native;
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-HOOKS-TABS', file: 'webview/index.js', optional: true,
+        find: /function ([\w$]+)\(\{context:[\w$]+,claudeSettings:[\w$]+,refreshClaudeSettings:[\w$]+,getHooksListing:[\w$]+,editHook:[\w$]+,openFile:[\w$]+,onClose:([\w$]+)\}\)\{let\[[\w$]+,[\w$]+\]=([\w$]+)\(\{kind:"list"\}\)[\s\S]{1,650}?([\w$]+)\(\(\)=>\{let [\w$]+=!1;[\s\S]{1,4300}?return ([\w$]+)\(([\w$]+),\{title:"Hooks",onClose:([\w$]+)\?[\s\S]{1,430}?children:\[[\s\S]{1,550}?className:([\w$]+)\.warningBanner/,
+        replace: (found, component, close, useState, useEffect, jsx, dialog, busy, styles) => {
+            const wrapper = `function ${component}(props){let api=globalThis.__ccx,[tab,select]=${useState}(()=>api?.mcpTab?.()??"claude"),` +
+                `[PiView]=${useState}(()=>api?.piHooksView?.(${jsx},${styles},${useState},${useEffect}));` +
+                `if(tab==="pi"&&PiView)return ${jsx}(${dialog},{title:"Hooks",maxWidth:640,onClose:props.onClose,children:[api.mcpTabs(${jsx},tab,select,"Hooks CLI"),${jsx}(PiView,{})]});` +
+                `return ${jsx}(__ccxClaudeHooks,{...props,__select:select})}`;
+            return wrapper + found.replace(`function ${component}({`, 'function __ccxClaudeHooks({__select,')
+                .replace('children:[',`children:[!${busy}&&globalThis.__ccx?.mcpTabs?.(${jsx},"claude",__select,"Hooks CLI"),`);
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-MCP-TABS', file: 'webview/index.js', optional: true,
+        find: /function ([\w$]+)\(\{context:([\w$]+),operations:([\w$]+),onClose:[\w$]+,initialServer:([\w$]+)\}\)\{let\[[\w$]+,[\w$]+\]=([\w$]+)\(\[\]\)[\s\S]{1,23000}?title:"MCP servers",onClose:[\w$]+,[^{}]{0,100}children:\[[\s\S]{1,13500}?children:"Learn more about MCP"[\s\S]{1,950}?\}var ([\w$]+)=[\w$]+\(\1\);/,
+        replace: (found, component, context, operations, initial, useState) => {
+            const jsx = found.match(/([\w$]+)\("button",\{className:[\w$]+\.actionButton,onClick:[\w$]+,children:"Add server"/i)?.[1];
+            if (!jsx) throw Error('MCP dialog JSX factory missing');
+            const wrapper = `function ${component}(props){let api=globalThis.__ccx,[tab,select]=${useState}(()=>api?.mcpTab?.(props.initialServer)??"claude");` +
+                `return ${jsx}(__ccxMcpBody,{...props,__tab:tab,__select:select,initialServer:api?.mcpInitial?.(props.initialServer,tab),operations:api?.mcpOperations?.(tab,props.operations)??props.operations},tab)}`;
+            return wrapper + found.replace(`function ${component}({`, 'function __ccxMcpBody({__tab,__select,')
+                .replace(/(title:"MCP servers",onClose:[\w$]+,[^{}]{0,100}children:\[)/, `$1globalThis.__ccx?.mcpTabs?.(${jsx},__tab,__select),`)
+                .replace(/\{onSubmit:([\w$]+),onBack:/,'{__pi:__tab==="pi",onSubmit:$1,onBack:')
+                .replace('children:"Learn more about MCP"','children:__tab==="pi"?"Pi MCP documentation":"Learn more about MCP"')
+                .replace('href:"https://code.claude.com/docs/en/mcp"','href:__tab==="pi"?"https://pi.dev/docs/mcp":"https://code.claude.com/docs/en/mcp"');
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-MCP-FORM', file: 'webview/index.js', optional: true,
+        find: /function [\w$]+\(\{onSubmit:[\w$]+,onBack:[\w$]+,onBusyChange:[\w$]+,isWindows:[\w$]+\}\)\{[\s\S]{1,6500}?label:"Scope",options:[\w$]+,[\s\S]{1,600}?children:"Saved to \.mcp\.json[^"\n]+"/,
+        replace: found => found.replace('{onSubmit:', '{__pi,onSubmit:')
+            .replace('("local")', '(__pi?"user":"local")')
+            .replace(/label:"Transport",options:([^,]+\(\([\w$]+\)=>\(\{[^}]+\}\)\):[\w$]+),value:/, 'label:"Transport",options:($1).filter(x=>!__pi||x.value!=="sse"),value:')
+            .replace(/label:"Scope",options:([\w$]+),/, 'label:"Scope",options:__pi?$1.filter(x=>x.value!=="local").map(x=>x.value==="project"?{...x,description:"Shared via .pi/mcp.json"}:x):$1,')
+            .replace('children:"Saved to .mcp.json', 'children:__pi?"Saved to .pi/mcp.json in the trusted project.":"Saved to .mcp.json'),
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-EFFORT-FOOTER', file: 'webview/index.js', optional: true,
+        find: /([\w$]+)=([\w$]+)\.modelSelection\.value\?[\w$]+\([\w$]+,\2\.modelSelection\.value\):void 0;if\(\1\?\.supportsEffort\)[^;]{1,500}\.setUltracode\([\w$]+\)\}/,
+        replace: (found, info, session) => {
+            const [init, body] = found.split(';if(');
+            const control = `globalThis.__ccx?.effortControls?.(${session})??${session}`;
+            return `${init},__ccxEff=${control};if(__ccxEff.info)${info}=__ccxEff.info;if(` + body.replaceAll(`${session}.`, '__ccxEff.');
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-EFFORT-MENU', file: 'webview/index.js', optional: true,
+        find: /([\w$]+)=[\w$]+\([\w$]+,([\w$]+)\.modelSelection\.value\);if\(!\2\.modelSelection\.value\|\|!\1\?\.supportsEffort\)\{[\s\S]{1,1050}?\.setEffortLevel\([\w$]+\[[\w$]+\]\)/,
+        replace: (found, info, session) => {
+            const [init, body] = found.split(';if(');
+            return `${init},__ccxEff=globalThis.__ccx?.effortControls?.(${session})??${session};if(__ccxEff.info)${info}=__ccxEff.info;if(` +
+                body.replace(`!${session}.modelSelection.value`, `(!__ccxEff.info&&!${session}.modelSelection.value)`)
+                    .replace(/\b[\w$]+\.(effortLevel|effortAutoControl|setEffortLevel|endEffortPick)\b/g,'__ccxEff.$1');
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-ULTRACODE', file: 'webview/index.js', optional: true,
+        find: /if\(![\w$]+\([\w$]+,([\w$]+)\.modelSelection\.value\)\?\.supportsEffort\|\|!\1\.ultracodeAvailable\.value\)\{[^}]{1,160}unregisterAction\("ultracode"\)[^}]*\}[\s\S]{1,420}?\.setUltracode\(![\w$]+\)/,
+        replace: (found, session) => {
+            const control = `let __ccxUltra=globalThis.__ccx?.effortControls?.(${session})??${session};`;
+            return control + found.replace('if(!','if(__ccxUltra.info?!__ccxUltra.ultracodeAvailable.value:!')
+                .replace(`${session}.ultracodeActive.value`, '__ccxUltra.ultracodeActive.value')
+                .replace(`${session}.setUltracode(`, '__ccxUltra.setUltracode(');
+        },
+        where: 'replace',
+    },
+    {
+        id: 'PATCH-WEBVIEW-EFFORT-LABELS', file: 'webview/index.js', optional: true,
+        find: /\{low:"Low",medium:"Medium",high:"High",xhigh:"Extra high",max:"Max"\}(?=,[\w$]+="Ultracode")/,
+        replace: found => '{off:"Off",minimal:"Minimal",' + found.slice(1),
+        where: 'replace',
+    },
+    {
         // Both footer placements share these props. Resolve the provider label and open its catalog;
         // without the injected runtime, the native picker remains the fallback.
         id: 'PATCH-WEBVIEW-MODEL-PILL',
@@ -215,7 +361,7 @@ const PATCHES = [
         // 2.1.345 inserts an `address:` prop between label and effort, so that gap is bridged too.
         find: /(?:let )?([\w$]+)=\{label:([\w$]+),[\s\S]{0,200}?effort:([\w$]+),[\s\S]{0,400}?isOpen:([\w$]+)\.isOpen,onToggle:\(\)=>\{([\w$]+)\.logEvent\("model_pill_clicked"/,
         replace: (found, _props, label, _effort, _menu, session) =>
-            found.replaceAll(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelLabel?globalThis.__ccx.modelLabel(${label},${session}):${label},`)
+            found.replaceAll(`label:${label},`, `label:globalThis.__ccx&&globalThis.__ccx.modelPillLabel?globalThis.__ccx.modelPillLabel(${label},${session}):${label},`)
                 .replace('onToggle:()=>{', 'onToggle:()=>{if(globalThis.__ccx&&globalThis.__ccx.openModelPicker&&globalThis.__ccx.openModelPicker()!==false)return;'),
         where: 'replace',
     },
@@ -233,7 +379,7 @@ const PATCHES = [
         file: 'webview/index.js',
         find: /\["model",((?:"[\w-]+",)*)"toggle-thinking",((?:"[\w-]+",)*)"account-usage"\]/,
         replace: (_found, beforeThinking, beforeAccount) =>
-            `["ccx-provider","model",${beforeThinking}"toggle-thinking","ccx-autocompact","ccx-full-history",` +
+            `["ccx-cli","ccx-provider","model",${beforeThinking}"toggle-thinking","ccx-autocompact","ccx-full-history",` +
             `${beforeAccount}"ccx-health","account-usage"]/*__ccx*/`,
         where: 'replace',
     },

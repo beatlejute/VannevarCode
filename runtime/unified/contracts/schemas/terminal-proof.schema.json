@@ -1,0 +1,52 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/terminal-proof.schema.json",
+  "title": "TerminalRetirementEnvelope",
+  "description": "Bounded terminal retirement envelope. The declared maxEncodedBytes must not exceed 8192 and artifactCapBytes must not exceed 67108864.",
+  "type": "object",
+  "additionalProperties": false,
+  "maxEncodedBytes": 8192,
+  "artifactCeilingBytes": 67108864,
+  "required": [
+    "schemaVersion", "retirementId", "deletionMarker", "workspaceScopeId", "logicalSessionId",
+    "runtimeId", "launchRef", "proofClass", "predicateId", "predicateVersion",
+    "observedOutcome", "declaredBounds"
+  ],
+  "properties": {
+    "schemaVersion": {"const": 1},
+    "retirementId": {"type": "string", "minLength": 1},
+    "deletionMarker": {"type": "string", "minLength": 1},
+    "workspaceScopeId": {"type": "string", "minLength": 1},
+    "logicalSessionId": {"type": "string", "minLength": 1},
+    "runtimeId": {"type": "string", "minLength": 1},
+    "launchRef": {"$ref": "event-ref.schema.json"},
+    "proofClass": {"type": "string", "minLength": 1},
+    "predicateId": {"type": "string", "minLength": 1},
+    "predicateVersion": {"type": "integer", "minimum": 1},
+    "observedOutcome": {"type": "string", "minLength": 1},
+    "coverage": {},
+    "closure": {},
+    "declaredBounds": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["maxEncodedBytes", "artifactCapBytes"],
+      "properties": {
+        "maxEncodedBytes": {"type": "integer", "minimum": 1, "maximum": 8192},
+        "artifactCapBytes": {"type": "integer", "minimum": 1, "maximum": 67108864}
+      }
+    },
+    "evidenceRef": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["schemaVersion", "artifactId", "sha256", "encodedBytes"],
+      "properties": {
+        "schemaVersion": {"const": 1},
+        "artifactId": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "encodedBytes": {"type": "integer", "minimum": 1}
+      }
+    },
+    "retirementState": {"enum": ["review_required"]},
+    "reasonCode": {"enum": ["PROOF_BOUND_EXCEEDED", "COVERAGE_MISMATCH"]}
+  }
+}

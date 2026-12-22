@@ -16,6 +16,11 @@ const SETTINGS_FILE = path.join(HOME, '.claude', 'settings.json');
 const ICONS_DIR = path.join(DIR, 'icons');
 const BINDINGS_FILE = path.join(DIR, 'bindings.json');
 const DEFAULT_PROFILE_FILE = path.join(DIR, 'default-profile.json');
+const PI_BINDINGS_FILE = path.join(DIR, 'pi-bindings.json');
+const DEFAULT_CLI_FILE = path.join(DIR, 'default-cli.json');
+const PI_PROXY_SCRIPT = path.join(DIR, 'proxy', 'pi-server.mjs');
+
+const PI_HEALTH_FILE = path.join(DIR, 'pi-health.json');
 const HIDDEN_FILE = path.join(DIR, 'hidden-messages.json');
 const PINNED_FILE = path.join(DIR, 'pinned.json');
 const HEALTH_FILE = path.join(DIR, 'agent-health.json');
@@ -127,6 +132,7 @@ const S = (globalThis.__ccxState ||= {
     iconUris: new Map(),
     warnedOverrides: new Set(),
 });
+
 
 // Hooks reload this module independently; progress ownership must outlive the require cache.
 const progress = (S.progress ||= {
@@ -670,15 +676,153 @@ function getBinding(sessionId) {
     if (!sessionId) return null;
     const bindings = loadBindings();
     const v = bindings[sessionId];
-    return v && listProfiles().includes(v) ? v : null;
+    if (Object.hasOwn(bindings, sessionId)) return isPi(v) || listProfiles().includes(v) ? v : null;
+    const old = legacyPi(sessionId);
+    return old ? 'pi:' + old.provider : null;
 }
 
 function setBinding(sessionId, name) {
     if (!sessionId) return;
     const bindings = loadBindings();
-    if (name === null) delete bindings[sessionId];
-    else if (listProfiles().includes(name)) bindings[sessionId] = name;
+    if (name === null && !legacyPi(sessionId) && !defaultPiSelection()) delete bindings[sessionId];
+    else if (name === null || isPi(name) || listProfiles().includes(name)) bindings[sessionId] = name;
     saveBindings(bindings);
+}
+
+function isPi(profile) {
+    return typeof profile === 'string' && profile.startsWith('pi:') && validModelId(profile.slice(3));
+}
+// A saved profile always wins over the read-only legacy Pi file.
+function legacyPi(id) {
+    const old = id && readJson(PI_BINDINGS_FILE)?.[id];
+    return validModelId(old?.provider) && validModelId(old?.model) ? old : null;
+}
+function historyBindings() {
+    const bindings = loadBindings();
+    for (const [id, old] of Object.entries(readJson(PI_BINDINGS_FILE) || {})) {
+        if (!Object.hasOwn(bindings,id) && validModelId(old?.provider) && validModelId(old?.model)) bindings[id] = 'pi:' + old.provider;
+    }
+    return bindings;
+}
+function loadDefaultCli() {
+    const raw = readJson(DEFAULT_CLI_FILE);
+    if (!raw || typeof raw.provider !== 'string' || !raw.provider || !validModelId(raw.model)) return {cli:'claude'};
+    return {cli:raw.cli === 'pi' ? 'pi' : 'claude', provider:raw.provider,
+        model:modelPreferences.get('pi:' + raw.provider).defaultModel || raw.model};
+}
+function saveDefaultCli(change) {
+    const next = {...loadDefaultCli(), ...change};
+    if (next.cli === 'pi' && (!next.provider || !validModelId(next.model))) throw new Error('Choose a Pi provider and model first.');
+    const tmp = DEFAULT_CLI_FILE + '.' + crypto.randomUUID() + '.tmp';
+    try {
+        fs.mkdirSync(DIR, {recursive:true});
+        fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', {mode:0o600});
+        fs.renameSync(tmp, DEFAULT_CLI_FILE);
+    } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
+}
+function bindTab(webview, id) {
+    if (!id || !S.profileByWebview.has(webview)) return;
+    const profile = S.profileByWebview.get(webview);
+    const model = webview.__ccxSessionModel;
+    if (model && modelPreferences.getSession(id, profile) !== model) modelPreferences.setSession(id, profile, model);
+    if (loadBindings()[id] !== profile && (profile || getBinding(id) || defaultPiSelection())) setBinding(id, profile);
+}
+function defaultPiSelection() {
+    const value = loadDefaultCli();
+    return value.cli === 'pi' ? value : null;
+}
+function routeFor(id, tab) {
+    const bound = tab && S.profileByWebview.has(tab);
+    const fallback = loadDefaultCli();
+    const saved = !bound && id ? getBinding(id) : undefined;
+    const profile = bound ? S.profileByWebview.get(tab) : saved === null && id && loadBindings()[id] === null
+        ? null : saved || (fallback.cli === 'pi' ? 'pi:' + fallback.provider : loadDefaultProfile());
+    if (!isPi(profile)) return {profile};
+    const provider = profile.slice(3);
+    const old = legacyPi(id);
+    const model = (bound && tab.__ccxSessionModel) || (id && modelPreferences.getSession(id,profile))
+        || (old?.provider === provider && !Object.hasOwn(loadBindings(),id) && old.model)
+        || modelPreferences.get(profile).defaultModel || (fallback.provider === provider && fallback.model);
+    return {profile,model};
+}
+let piCatalogCache = null;
+function piAvailable() {
+    try { return !!require('./pi-cli.cjs').resolvePiCli(); } catch { return false; }
+}
+function piCatalog() {
+    if (!piAvailable()) { piCatalogCache=null; return []; }
+    if (piCatalogCache) return piCatalogCache;
+    try { piCatalogCache = require('./pi-cli.cjs').listPiModels(); } catch { piCatalogCache = []; }
+    return piCatalogCache;
+}
+
+function loadPiHealth() {
+    const raw = readJson(PI_HEALTH_FILE);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+function savePiHealth(health) { writeJson(PI_HEALTH_FILE, health); }
+
+// `pi auth check --provider X --json` answers whether that provider is usable: credentials,
+// reachability and model access in one word. It is a real request to the provider, so it runs
+// only on demand (the Providers tab or overlay) and at most once per provider per TTL.
+function runPiAuthCheck(provider) {
+    return new Promise((resolve) => {
+        try {
+            const {spawn} = require('child_process');
+            const {resolveNode, resolvePiCli} = require('./pi-cli.cjs');
+            const child = spawn(resolveNode(), [resolvePiCli(), 'auth', 'check', '--provider', provider, '--json'], {
+                windowsHide: true,
+                env: {...process.env, PI_SKIP_VERSION_CHECK: '1'},
+            });
+            let out = '', err = '';
+            const timer = setTimeout(() => { try { child.kill(); } catch {} resolve({ok: false, note: 'auth check timed out'}); }, 20000);
+            child.stdout.on('data', (c) => { out += c.toString('utf8'); });
+            child.stderr.on('data', (c) => { err += c.toString('utf8'); });
+            child.on('error', (e) => { clearTimeout(timer); resolve({ok: false, note: String(e && e.message || e).slice(0, 200)}); });
+            child.on('exit', (code) => {
+                clearTimeout(timer);
+                const text = out.trim().split(String.fromCharCode(10)).filter(Boolean).pop();
+                if (code === 0 && text) {
+                    try {
+                        const parsed = JSON.parse(text);
+                        if (parsed && typeof parsed.status === 'string') {
+                            resolve({ok: parsed.status === 'ready', note: parsed.error || (parsed.authType ? 'auth: ' + parsed.authType : '')});
+                            return;
+                        }
+                    } catch {}
+                }
+                resolve({ok: false, note: ((err || out || 'auth check failed') + '').trim().slice(0, 200)});
+            });
+        } catch (e) {
+            resolve({ok: false, note: String(e && e.message || e).slice(0, 200)});
+        }
+    });
+}
+
+const PI_HEALTH_TTL_MS = 5 * 60 * 1000;
+let piHealthBusy = false;
+async function refreshPiHealth(force = false) {
+    if (piHealthBusy) return;
+    const health = loadPiHealth();
+    const catalog = piCatalog();
+    const now = Date.now();
+    const pending = (force ? catalog : catalog.filter((entry) => !health[entry.provider] || now - health[entry.provider].at > PI_HEALTH_TTL_MS))
+        .map((entry) => entry.provider);
+    if (!pending.length) return;
+    piHealthBusy = true;
+    (async () => {
+        try {
+            for (const provider of pending) {
+                const outcome = await runPiAuthCheck(provider);
+                const fresh = loadPiHealth();
+                fresh[provider] = {ok: outcome.ok === true, at: Date.now(), note: outcome.note || ''};
+                savePiHealth(fresh);
+                broadcast();
+            }
+        } finally {
+            setTimeout(() => { piHealthBusy = false; }, 500);
+        }
+    })();
 }
 
 // --- Retracted messages -----------------------------------------------------------------------
@@ -771,7 +915,7 @@ function saveDefaultProfile(name) {
 
 function effectiveProfile(sessionId, webview) {
     if (webview && S.profileByWebview.has(webview)) return S.profileByWebview.get(webview);
-    return getBinding(sessionId) || loadDefaultProfile() || profileFromSettings();
+    return routeFor(sessionId, webview).profile || profileFromSettings();
 }
 
 function managedKeys() {
@@ -888,6 +1032,205 @@ async function ensureProxy(profile) {
     } finally {
         setTimeout(() => (S.proxyStarting = false), 3000);
     }
+}
+
+// Keep the loopback endpoint and its credentials private to this extension host.
+function piContext(directory) {
+    const folders = vscode.workspace.workspaceFolders || [];
+    const cwd = directory || (folders.length === 1 ? folders[0].uri.fsPath : undefined);
+    return {home:HOME,cwd,trusted:vscode.workspace.isTrusted === true,file:path.join(DIR,'pi-hooks.json'),
+        agent:process.env.PI_CODING_AGENT_DIR || path.join(HOME,'.pi','agent')};
+}
+function piMcp(directory) {
+    return require('./pi-mcp.cjs').createPiMcp(piContext(directory));
+}
+async function piFilesRequest(view,m) {
+    const channel = view.__ccxChannelId;
+    const launch = launchRecords.get(channel);
+    if (!launch?.effortKey || launch.effortKey !== m.route || launch.webview !== view || !isPi(launch.route?.profile))
+        throw Error('Pi chat changed. Reopen the dialog.');
+    if (!launch.piHooks?.trusted || !vscode.workspace.isTrusted || S.channelManagers.get(channel)?.isConfined?.())
+        throw Error('Pi instructions require a trusted workspace.');
+    if (m.kind!=='instructions' || !piAvailable()) throw Error('Pi instructions unavailable.');
+    const rows = require('./pi-context.cjs').sources(launch.piHooks);
+    if (m.action==='open') {
+        const row = rows.find(item=>item.id===m.id);
+        if (!row) throw Error('Instruction file changed. Reopen the dialog.');
+        const uri = vscode.Uri.file(row.path);
+        const doc = await vscode.workspace.openTextDocument(row.exists ? uri : uri.with({scheme:'untitled'}));
+        if (view.__ccxChannelId!==channel || launchRecords.get(channel)!==launch) throw Error('Chat changed.');
+        await vscode.window.showTextDocument(doc);
+        return {};
+    }
+    return {files:rows.map(row=>({id:row.id,path:row.path,kind:'other',
+        label:`${row.exists?'':'Create '}${row.name} · ${row.scope}`,description:row.path}))};
+}
+async function piHookRequest(view,m) {
+    if (!piAvailable()) throw Error('Pi CLI not found.');
+    const hooks = require('./pi-hooks.cjs');
+    const channel = view.__ccxChannelId;
+    const launch = launchRecords.get(channel);
+    const context = piContext(launch?.piCwd);
+    if (!context.trusted || S.channelManagers.get(channel)?.isConfined?.()) throw Error('Pi hooks require a trusted workspace.');
+    const plugins=m.type==='ccx:piPlugins' ? require('./pi-plugins.cjs') : null;
+    function checkChat() {
+        if (!piAvailable() || !vscode.workspace.isTrusted || view.__ccxChannelId!==channel || launchRecords.get(channel)!==launch ||
+            S.channelManagers.get(channel)?.isConfined?.() || (plugins && (!launch?.piHooks?.trusted || launch.webview!==view || (isPi(launch.route?.profile) ? !launch.effortKey || launch.effortKey!==m.route : !launch.identity || m.route!=='claude:'+channel))))
+            throw Error('Chat changed or unavailable. Reopen the dialog.');
+    }
+    checkChat();
+    if (plugins && m.action==='gallery') {
+        const gallery=await plugins.gallery(m.query,m.page);
+        checkChat();
+        return {gallery,operation:S.piPackageBusy,packages:plugins.list(context),scopes:plugins.scopes(context).map(([name])=>name)};
+    }
+    if (plugins && m.action==='openGallery') {
+        await vscode.env.openExternal(vscode.Uri.parse(plugins.galleryUrl(m.query,m.page).href));
+        return {};
+    }
+    if (plugins && m.action==='details') {
+        await vscode.env.openExternal(vscode.Uri.parse(plugins.packageUrl(m.name)));
+        return {};
+    }
+    const rows = () => hooks.list(context);
+    if (plugins && ['install','remove','update'].includes(m.action)) {
+        if (S.piPackageBusy) return {operation:S.piPackageBusy};
+        const scope=m.scope;
+        const label={install:'Install',remove:'Remove',update:'Update'}[m.action];
+        let source=m.source;
+        if (!source && m.action==='install') {
+            source=(await vscode.window.showInputBox({title:`Install Pi package · ${scope}`,prompt:'npm:package or npm:@scope/package@version',ignoreFocusOut:true}))?.trim();
+            if (!source) return {};
+            checkChat();
+            if (S.piPackageBusy) return {operation:S.piPackageBusy};
+        }
+        plugins.args(context,m.action,scope,source);
+        const operation={source,scope,action:m.action,id:crypto.randomUUID()};
+        function announce(phase) {
+            const event={...operation,phase};
+            S.piPackageBusy=['confirm','running'].includes(phase)?event:null;
+            for (const target of S.webviews) {
+                if (target!==view && !launchRecords.get(target.__ccxChannelId)?.piHooks?.trusted) continue;
+                post(target,{type:'ccx:packageProgress',operation:event});
+            }
+        }
+        announce('confirm');
+        try {
+            const choice=await vscode.window.showWarningMessage(`${label} ${source}?`,{modal:true,detail:`Pi ${scope} settings: ${scope==='Project'?context.cwd:context.agent}\nThis changes standalone Pi too. Package scripts can run with your account permissions. Chat extensions require separate approval.`},label);
+            if (choice!==label) { announce('cancelled'); return {}; }
+            checkChat();
+            announce('running');
+            const run=()=>plugins.run(context,m.action,scope,source);
+            if (vscode.window.withProgress && vscode.ProgressLocation?.Notification) {
+                await vscode.window.withProgress({location:vscode.ProgressLocation.Notification,title:`Pi · ${label} ${source} · ${scope}`},run);
+            } else await run();
+        } catch (error) { announce('failed'); throw error; }
+        announce('done');
+        checkChat();
+    } else if (m.action !== 'list') {
+        const row = rows().find(item => item.id === m.id);
+        if (!row) throw Error('Extension changed. Refresh the list.');
+        if (m.action === 'edit') {
+            await vscode.window.showTextDocument(vscode.Uri.file(row.path));
+        } else if (m.action === 'toggle') {
+            if (m.enabled) {
+                const choice = await vscode.window.showWarningMessage(`Enable Pi extension ${row.name}?`,
+                    {modal:true,detail:`${row.path}\nThis runs the entire extension, including imports, with your account permissions. It can read chats, files and credentials. Only enable code you trust.`},'Enable');
+                if (choice !== 'Enable') return {};
+            }
+            checkChat();
+            hooks.toggle(context,row.id,m.enabled);
+        } else throw Error('Unknown hook action');
+    }
+    const result={rows:rows().map(({path,...row})=>row)};
+    if (plugins) {
+        result.operation=S.piPackageBusy;
+        result.packages=plugins.list(context);
+        result.scopes=plugins.scopes(context).map(([name])=>name);
+    }
+    return result;
+}
+async function piMcpRequest(view,m) {
+    if (!piAvailable()) throw Error('Pi CLI not found.');
+    const channel = view.__ccxChannelId;
+    const launch = launchRecords.get(channel);
+    const manager = launch?.webview === view && isPi(launch.route?.profile) && S.channelManagers.get(channel);
+    const record = manager?.channels?.get(channel);
+    const config = piMcp(launch?.piCwd);
+    const query = record?.query;
+    const attached = launch?.piServers || [];
+    const live = query && query.mcpServerStatus ? await query.mcpServerStatus() : [];
+    if (channel !== view.__ccxChannelId || launchRecords.get(channel) !== launch) throw Error('Chat changed. Reopen MCP servers.');
+    const rows = config.rows(live.filter(item=>attached.includes(item.name)));
+    if (m.action === 'list') return {mcpServers:rows};
+    const row = rows.find(item=>item.name===m.name);
+    const id = 'pi_' + m.name;
+    if (m.action !== 'add' && !row) throw Error('Pi server not found');
+    if (m.action === 'reconnect') {
+        if (!query || !attached.includes(id)) throw Error('Start a new Pi session to load this server.');
+        await query.reconnectMcpServer(id);
+        return {};
+    }
+    if (m.action === 'add') {
+        const detail = m.value?.transport === 'stdio' ? m.value.command : new URL(m.value.url).origin;
+        const choice = await vscode.window.showWarningMessage(`Add Pi MCP server ${m.name} (${m.scope})?`,
+            {modal:true,detail:`${detail}\nThis server will run when Pi chats start.`},'Add server');
+        if (choice !== 'Add server') throw Error('Cancelled');
+    }
+    if (m.action === 'remove' && row?.scope !== m.scope) throw Error('Server scope changed. Reopen MCP servers.');
+    if (channel !== view.__ccxChannelId || launchRecords.get(channel) !== launch) throw Error('Chat changed. Reopen MCP servers.');
+    if (!vscode.workspace.isTrusted || manager?.isConfined?.()) throw Error('MCP changes require a trusted chat.');
+    config.change(m.action,m.name,m.action==='add' ? m.scope : row.scope,m.value);
+    if (query && typeof manager.setChannelMcpServers === 'function') {
+        const next = config.servers()[id];
+        try {
+            await manager.setChannelMcpServers(record,existing=>{
+                const merged = {...existing};
+                if (attached.includes(id)) delete merged[id];
+                if (next && Object.hasOwn(merged,id)) throw Error('Server name conflict');
+                if (next) merged[id]=next;
+                return merged;
+            });
+        } catch { throw Error('Pi configuration saved but live update failed. Restart this chat.'); }
+        launch.piServers = attached.filter(name=>name!==id);
+        if (next) launch.piServers.push(id);
+        post(view,{type:'ccx:state',...stateFor(view.__ccxSessionId,view)});
+    } else if (query) vscode.window.showInformationMessage('Restart this Pi chat to apply MCP changes.');
+    return {};
+}
+
+function ensurePiProxy() {
+    const proxy = S.piProxy ||= {port:crypto.randomInt(49152, 65536), token:crypto.randomUUID()};
+    if (proxy.child || !fs.existsSync(PI_PROXY_SCRIPT) || !piAvailable()) return proxy;
+    const {resolveNode} = require('./pi-cli.cjs');
+    const env = {...process.env, ELECTRON_RUN_AS_NODE:'1', VANNEVAR_PI_TOKEN:proxy.token,
+        VANNEVAR_PI_CWD:vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath || process.cwd()};
+    for (const key of CREDENTIAL_KEYS) delete env[key];
+    const child = spawn(resolveNode(), [PI_PROXY_SCRIPT, '--port', String(proxy.port)], {
+        env, stdio:['ignore','ignore','ignore','ipc'], windowsHide:true,
+    });
+    proxy.child = child;
+    child.on('message', msg => {
+        if (proxy.child !== child || msg?.type !== 'effort') return;
+        for (const view of S.webviews) {
+            const launch = launchRecords.get(view.__ccxChannelId);
+            if (launch?.webview !== view || launch.effortKey !== msg.key) continue;
+            post(view,{type:'ccx:effort',effortKey:msg.key,seq:msg.seq,level:msg.level,levels:msg.levels,error:msg.error});
+        }
+    });
+    const clear = () => {
+        if (proxy.child !== child) return;
+        proxy.child = null;
+        for (const view of S.webviews) {
+            const launch = launchRecords.get(view.__ccxChannelId);
+            if (launch?.webview === view && launch.effortKey) post(view,{type:'ccx:effortReset',effortKey:launch.effortKey});
+        }
+    };
+    child.once('exit', clear);
+    child.once('error', clear);
+    child.unref();
+    child.channel?.unref();
+    return proxy;
 }
 
 const PROJECTS_DIR = path.join(HOME, '.claude', 'projects');
@@ -1218,7 +1561,8 @@ function tailTranscript(sessionId, state) {
         }
         if (!entry || (entry.type !== 'user' && entry.type !== 'assistant')) continue;
         blockEvents(entry, state.events);
-        if (entry.type === 'assistant') noteAssistant(entry.message, state);
+        if (entry.type === 'assistant' && !entry.parent_tool_use_id && !entry.parentToolUseId &&
+            (!state.since || Date.parse(entry.timestamp) >= state.since)) noteAssistant(entry.message, state);
     }
     if (state.events.length > MAX_RUN_EVENTS) state.events = state.events.slice(-MAX_RUN_EVENTS);
     state.size = size;
@@ -1255,7 +1599,7 @@ function agentRunsPayload() {
 
     return runs.map((run) => {
         let state = tails.get(run.session);
-        if (!state) tails.set(run.session, (state = { offset: 0, size: -1, events: [], tools: 0, context: 0, model: null }));
+        if (!state || state.attempt !== run.attemptId) tails.set(run.session, (state = { attempt:run.attemptId, since:run.resumed ? run.startedAt : null, offset: 0, size: -1, events: [], tools: 0, context: 0, model: null }));
         tailTranscript(run.session, state);
         return {
             session: run.session,
@@ -1266,7 +1610,7 @@ function agentRunsPayload() {
             description: typeof run.description === 'string' ? run.description : null,
             background: Boolean(run.background),
             profile: run.profile || null,
-            model: run.model || null,
+            model: run.resolvedModel || run.model || null,
             servedModel: state.model || null,
             contextTokens: state.context || null,
             toolUses: state.tools,
@@ -1632,6 +1976,8 @@ function optionalProgressEnvironment(env, opts, context) {
 }
 
 function envFor(baseEnv, resumeSessionId, opts, context) {
+    let launch;
+    try { launch = resolveLaunch(context, opts); } catch {}
     // Guarding the resume is independent of the profile: even a plain Anthropic tab can be relaunched
     // by the extension itself with an id whose transcript never came to be. Clearing opts.resume here
     // is what turns `--resume=<id>` into a fresh start — the SDK reads that field after this runs.
@@ -1641,33 +1987,103 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         opts.resume = undefined;
         resumeSessionId = undefined;
     }
-    const profile = S.pendingProfile || getBinding(resumeSessionId) || loadDefaultProfile();
-    if (!targetsAnthropic(profile, baseEnv)) {
+    const id = resumeSessionId || launch?.sessionId;
+    const tab = launch?.webview;
+    const legacy = !tab && S.webviews.size <= 1 && (!id || !S.webviews.size) ? S.pendingProfile : null;
+    const route = launch?.route || (legacy ? {profile:legacy} : routeFor(id,tab));
+    const {profile} = route;
+    const pi = isPi(profile);
+    const direct = !pi && targetsAnthropic(profile, baseEnv);
+    let adapter;
+    if (launch) launch.piHooks=undefined;
+    if (launch && opts && vscode.workspace.isTrusted === true && !opts.allowedControlRequests && !context?.manager?.isConfined?.() && piAvailable()) {
+        const folder = opts.cwd && vscode.workspace.getWorkspaceFolder?.(vscode.Uri.file(opts.cwd));
+        launch.piCwd = folder?.uri.fsPath;
+        launch.piHooks = piContext(launch.piCwd);
+    }
+    if (pi) {
+        if (launch?.piHooks?.trusted) {
+            try {
+                const servers = piMcp(launch.piCwd).servers();
+                launch.piServers = Object.keys(servers).filter(name=>!Object.hasOwn(opts.mcpServers || {},name));
+                launch.piConfigs = Object.fromEntries(launch.piServers.map(name=>[name,servers[name]]));
+                opts.mcpServers = {...servers,...opts.mcpServers};
+            } catch { vscode.window.showErrorMessage('Cannot load Pi MCP configuration. Check mcp.json.'); }
+        }
+        const selectedPi = {provider:profile.slice(3), model:route.model};
+        const proxy = ensurePiProxy();
+        const endpoint = `http://127.0.0.1:${piAvailable() ? proxy.port : 0}`;
+        if (launch) launch.effortKey ||= crypto.randomUUID();
+        adapter = {
+            ANTHROPIC_BASE_URL: validModelId(route.model)
+                ? `${endpoint}/pi/${encodeURIComponent(selectedPi.provider)}/${encodeURIComponent(route.model)}`
+                : `${endpoint}/missing-model`,
+            ANTHROPIC_AUTH_TOKEN:proxy.token,
+            ...(launch ? {ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${launch.effortKey}`} : {}),
+        };
+        if (opts && validModelId(route.model)) opts.model = route.model;
+    } else if (!direct) {
         const preferenceProfile = profile || 'claude';
         const preferences = modelPreferences.get(preferenceProfile);
         const profileModel = profile ? modelOf(profileEnv(profile)) : '';
-        let switching = false;
-        try { switching = resolveLaunch(context, opts)?.applyModelDefault === true; } catch {}
-        const sessionModel = resumeSessionId ? modelPreferences.getSession(resumeSessionId, preferenceProfile) : null;
+        const switching = launch?.applyModelDefault === true;
+        const sessionModel = route.model || (resumeSessionId ? modelPreferences.getSession(resumeSessionId, preferenceProfile) : null);
         const preferredModel = !switching && validModelId(sessionModel) ? sessionModel
             : validModelId(preferences.defaultModel) ? preferences.defaultModel
             : validModelId(profileModel) ? profileModel : undefined;
         if (preferredModel && opts) opts.model = preferredModel;
     }
+    if (launch?.webview) {
+        const channelId = launch.webview.__ccxChannelId;
+        if (launchRecords.get(channelId) === launch) {
+            const model = opts?.model || null;
+            const settings = currentEnv();
+            const wanted = adapter || (profile ? profileEnv(profile) : baseEnv);
+            const conflict = profile && (pi || crossesProvider(profile)) && Object.keys(settings).some(key =>
+                (CREDENTIAL_KEYS.includes(key) || /^ANTHROPIC_(DEFAULT_\w+_)?MODEL$/.test(key)) && String(settings[key]) !== String(wanted[key] ?? ''));
+            const upstream = adapterUpstream(wanted?.ANTHROPIC_BASE_URL || '');
+            const config = upstream && readJson(path.join(DIR,'proxy.json'))?.upstreams?.[upstream];
+            let protocol = config?.protocol;
+            if (!protocol && upstream && !pi) {
+                // Catalog discovery must never interrupt launch or change credential routing.
+                try { protocol = require('./model-catalog.js').DEFAULTS[upstream]?.protocol; } catch {}
+            }
+            const responses = protocol === 'responses';
+            const effortLevels = !upstream || pi ? undefined : responses && !config?.reasoningEffort ? ['low','medium','high','xhigh'] : [];
+            launch.identity = {type:'ccx:route', channelId, thirdParty:!pi && !direct, effortLevels, effortKey:launch.effortKey, sessionId:launch.sessionId, draftFrom:launch.draftFrom, profile:profile || profileFromSettings(), model, conflict:!!conflict};
+            if (opts) {
+                opts.hooks ||= {};
+                opts.hooks.PreToolUse ||= [];
+                opts.hooks.PreToolUse.push({matcher:'^(Agent|Task)$', hooks:[async input => {
+                    const requested = input.tool_input?.model;
+                    const pinned = launch.identity;
+                    let reason;
+                    if (launchRecords.get(channelId) !== launch || launch.webview.__ccxChannelId !== channelId || pinned.conflict ||
+                        S.profileByWebview.get(launch.webview) !== profile) reason = 'The parent provider changed or is not confirmed.';
+                    else if (pi && requested && requested !== 'inherit' && requested !== pinned.model)
+                        reason = `Pi is pinned to ${pinned.model}; cannot run a child as ${requested}.`;
+                    else if (!direct && !pi && /^(haiku|sonnet|opus|fable)$/i.test(requested) && !modelsOf(profile)[requested.toLowerCase()])
+                        reason = `No model mapping for ${requested} on ${profile}.`;
+                    return reason ? {hookSpecificOutput:{hookEventName:'PreToolUse',permissionDecision:'deny',permissionDecisionReason:reason}} : {};
+                }]});
+            }
+            post(launch.webview, launch.identity);
+        }
+    }
     // Ahead of the early return, because a tab with no profile at all is the plainest way back to
     // Anthropic — and the one that would otherwise keep failing with nothing in the log to explain it.
-    if (resumeSessionId) {
-        if (targetsAnthropic(profile, baseEnv)) stripForeignMessageIds(resumeSessionId);
+    if (resumeSessionId && !pi) {
+        if (direct) stripForeignMessageIds(resumeSessionId);
         else stripMcpToolUseBlocks(resumeSessionId);
     }
     if (!profile) return optionalProgressEnvironment(baseEnv, opts, context);
     const env = { ...baseEnv };
     for (const k of managedKeys()) delete env[k];
-    if (crossesProvider(profile)) for (const k of CREDENTIAL_KEYS) delete env[k];
-    Object.assign(env, profileEnv(profile));
+    if (pi || crossesProvider(profile)) for (const k of CREDENTIAL_KEYS) delete env[k];
+    Object.assign(env, adapter || profileEnv(profile));
 
     // Local adapter: without this the CLI routes even 127.0.0.1 through the corporate proxy and cannot connect
-    if (localProxyPort(profile)) {
+    if (pi || localProxyPort(profile)) {
         const noProxy = '127.0.0.1,localhost';
         env.NO_PROXY = env.NO_PROXY ? `${env.NO_PROXY},${noProxy}` : noProxy;
         env.no_proxy = env.NO_PROXY;
@@ -1684,7 +2100,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     // only a profile that routes somewhere else gets it. It is documented as temporary, and a value
     // the user set themselves — in the profile or in settings.json, which the CLI layers on top —
     // still wins.
-    if (!targetsAnthropic(profile, baseEnv) && !('CLAUDE_CODE_AUTO_MODE_SERVER' in env)) {
+    if (!direct && !('CLAUDE_CODE_AUTO_MODE_SERVER' in env)) {
         env.CLAUDE_CODE_AUTO_MODE_SERVER = '0';
     }
 
@@ -1696,11 +2112,11 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     // `file_paths` (its validator is a Rust regex, where `\0` is not an escape). The 400 arrives before
     // a single token is read, so the session never answers again. Off up front instead, for every
     // profile that does not talk to Anthropic; a value the user set themselves still wins.
-    if (!targetsAnthropic(profile, baseEnv) && !('CLAUDE_CODE_DISABLE_ARTIFACT' in env)) {
+    if (!direct && !('CLAUDE_CODE_DISABLE_ARTIFACT' in env)) {
         env.CLAUDE_CODE_DISABLE_ARTIFACT = '1';
     }
     const progressEnv = optionalProgressEnvironment(env, opts, context);
-    dlog('envFor', { profile, session: resumeSessionId || 'new', baseUrl: profileEnv(profile).ANTHROPIC_BASE_URL });
+    dlog('envFor', { profile, session: resumeSessionId || 'new', baseUrl: env.ANTHROPIC_BASE_URL });
     console.log(`ccx: spawning with profile "${profile}" (session ${resumeSessionId || 'new'})`);
     return progressEnv;
 }
@@ -1784,6 +2200,12 @@ function looksLikePlaceholderKey(value) {
 }
 
 async function catalogFor(profile, refresh = false) {
+    if (isPi(profile)) {
+        if (refresh) piCatalogCache = null;
+        const entry = piCatalog().find(item => item.provider === profile.slice(3));
+        const vision = new Set(entry?.vision);
+        return {available:!!entry, models:(entry?.models || []).map(id => ({id,name:id,vision:vision.has(id)}))};
+    }
     const env = profile ? profileEnv(profile) : currentEnv();
     const proxyConfig = readJson(path.join(DIR, 'proxy.json')) || {};
     const key = crypto.createHash('sha256').update(JSON.stringify({ profile, env, proxyConfig })).digest('hex');
@@ -2285,6 +2707,14 @@ function setChannel(channelId, patch) {
 // Called from the patched bundle once per channel, right after the session's own init — the one moment
 // this file can be handed both the session manager and that channel's id. The manager is kept because
 // the click comes later, from a page that can reach neither.
+function replayPiRoute(view, channelId) {
+    const launch=launchRecords.get(channelId);
+    const identity=launch?.identity;
+    if (!view || view.__ccxChannelId!==channelId || launch?.webview!==view || !identity?.effortKey ||
+        identity.channelId!==channelId || !isPi(identity.profile) || identity.profile!==launch.route?.profile ||
+        identity.model!==launch.route.model || !S.channelManagers.get(channelId)?.channels?.has(channelId)) return;
+    post(view,identity);
+}
 function onChannelReady(manager, channelId) {
     try {
         if (!manager || !channelId || !manager.channels) return;
@@ -2296,6 +2726,28 @@ function onChannelReady(manager, channelId) {
         const query = record && record.query;
         const rec = setChannel(channelId, { supported: Boolean(query && typeof query.enableChannel === 'function') });
         dlog('channel ready', { channelId, supported: rec.supported });
+        const launch = launchRecords.get(channelId);
+        replayPiRoute(launch?.webview,channelId);
+        if (launch?.piConfigs && record?.mcpServers) {
+            record.mcpServers = {...launch.piConfigs,...record.mcpServers};
+            delete launch.piConfigs;
+        }
+        if (launch?.identity?.thirdParty && typeof query?.getSettings === 'function') {
+            const {profile,model} = launch.identity;
+            if (profile && launch.identity.effortLevels?.length !== 0) {
+                catalogFor(profile).then(result => {
+                    if (launchRecords.get(channelId) !== launch || launch.identity.model !== model) return;
+                    const row = result.models?.find(item => item.id === model);
+                    if (row?.effortLevels) post(launch.webview,{type:'ccx:effortLevels',channelId,profile,model,
+                        sessionId:launch.sessionId,levels:row.effortLevels});
+                }).catch(() => {});
+            }
+            Promise.resolve().then(() => query.getSettings()).then(({applied}) => {
+                if (launchRecords.get(channelId) !== launch || launch.identity.model !== model || !applied) return;
+                post(launch.webview,{type:'ccx:appliedEffort',channelId,profile,model,sessionId:launch.sessionId,
+                    applied:{model:applied.model,effort:applied.effort,ultracode:applied.ultracode,ultracodeAvailable:applied.ultracodeAvailable}});
+            }).catch(() => {});
+        }
         const pending = (rec.pending || []).splice(0);
         if (rec.supported && pending.length) {
             for (const server of pending) {
@@ -2385,8 +2837,10 @@ function startChannel(channelId, server) {
 
 function stateFor(sessionId, webview) {
     const profiles = listProfiles();
-    const active = effectiveProfile(sessionId, webview);
+    const route = routeFor(sessionId, webview);
+    const active = route.profile || (webview && S.profileByWebview.has(webview) ? null : profileFromSettings());
     const health = providerHealth();
+    const piHealth = loadPiHealth();
     return {
         // A weak id stays on the host. The page adopts whatever arrives here as state.sessionId and
         // hands it straight back on ccx:apply as the id to resume — so a weak one would leave here as
@@ -2394,10 +2848,13 @@ function stateFor(sessionId, webview) {
         // models exactly as before; it is only not repeated to the page.
         sessionId: (webview && webview.__ccxSessionWeak ? null : sessionId) || null,
         active,
+        piAvailable: piAvailable(),
+        defaultCli: loadDefaultCli(),
         // The profile new tabs fall back to, for the picker's default marker
         defaultProfile: loadDefaultProfile(),
         // The history list resolves each row's provider from here
-        bindings: loadBindings(),
+        bindings: historyBindings(),
+        piServerNames: launchRecords.get(webview?.__ccxChannelId)?.piServers || [],
         attachmentPrompts: attachmentPrompts(),
         hiddenMessages: hiddenMessagesFor(sessionId),
         // Not about this tab's session — the whole list, since the history list is what reads it
@@ -2424,9 +2881,9 @@ function stateFor(sessionId, webview) {
                 error: state.error,
             };
         })(),
-        models: active && active !== 'claude' ? modelsOf(active) : null,
+        models: isPi(active) ? {opus:route.model} : active && active !== 'claude' ? modelsOf(active) : null,
         modelPreferences: modelPreferences.get(active || 'claude'),
-        sessionModel: sessionId ? modelPreferences.getSession(sessionId, active || 'claude') : null,
+        sessionModel: route.model || (sessionId ? modelPreferences.getSession(sessionId, active || 'claude') : null),
         // `now` rather than a per-row Date.now(): every age in the panel is then measured from the
         // same instant, so two rows probed together never read as a minute apart.
         now: Date.now(),
@@ -2439,8 +2896,152 @@ function stateFor(sessionId, webview) {
                 endpoint: endpointOf(name, env),
                 health: healthFor(name, health),
             };
-        }),
+        }).concat(piCatalog().map(({provider,models}) => {
+            const name = 'pi:' + provider;
+            const h = piHealth[provider];
+            return {name, model:modelPreferences.get(name).defaultModel || models[0], endpoint:'Pi CLI',
+                health:h ? {ok:h.ok,at:h.at,message:h.note} : null};
+        })),
     };
+}
+
+const PI_PROVIDER_HOMES = {
+    anthropic: 'https://www.anthropic.com/',
+    openai: 'https://openai.com/',
+    openrouter: 'https://openrouter.ai/',
+    deepseek: 'https://www.deepseek.com/',
+    zai: 'https://z.ai/',
+    xai: 'https://x.ai/',
+    google: 'https://ai.google.dev/',
+    gemini: 'https://gemini.google.com/',
+    groq: 'https://groq.com/',
+    mistral: 'https://mistral.ai/',
+    cerebras: 'https://www.cerebras.ai/',
+    together: 'https://www.together.ai/',
+};
+
+function piModelsConfig() {
+    const p = path.join(os.homedir(), '.pi', 'agent', 'models.json');
+    try { return JSON.parse(fs.readFileSync(p, 'utf8').replace(/^\uFEFF/, '')); } catch { return null; }
+}
+
+function providerHomeUrl(baseUrl, fallback) {
+    if (typeof baseUrl === 'string' && baseUrl) {
+        try {
+            const u = new URL(baseUrl);
+            if (u.protocol !== 'http:' && u.protocol !== 'https:') return fallback || null;
+            if (['127.0.0.1', 'localhost', '::1', '0.0.0.0'].includes(u.hostname)) return fallback || null;
+            return u.origin + '/';
+        } catch {}
+    }
+    return fallback || null;
+}
+
+function claudeProfileHomeUrl(name) {
+    const base = profileEnv(name).ANTHROPIC_BASE_URL;
+    if (base) return providerHomeUrl(base, null);
+    return 'https://www.anthropic.com/';
+}
+
+function piProviderHomeUrl(provider) {
+    const cfg = piModelsConfig();
+    const custom = cfg && cfg.providers && cfg.providers[provider];
+    if (custom && custom.baseUrl) {
+        const home = providerHomeUrl(custom.baseUrl, null);
+        if (home) return home;
+    }
+    if (PI_PROVIDER_HOMES[provider]) return PI_PROVIDER_HOMES[provider];
+    if (provider.includes('openrouter')) return PI_PROVIDER_HOMES.openrouter;
+    if (provider.includes('deepseek')) return PI_PROVIDER_HOMES.deepseek;
+    if (provider.includes('zai')) return PI_PROVIDER_HOMES.zai;
+    return null;
+}
+
+function faviconDir() { return path.join(ICONS_DIR, 'favicons'); }
+function faviconKeyFile(key) {
+    const hash = crypto.createHash('sha256').update(key).digest('hex');
+    for (const ext of ['png', 'svg', 'ico', 'jpg', 'webp']) {
+        const f = path.join(faviconDir(), `${hash}.${ext}`);
+        if (fs.existsSync(f)) return f;
+    }
+    return null;
+}
+function iconExtForBuffer(buf, contentType) {
+    const head = buf.subarray(0, 12).toString('latin1').toLowerCase();
+    if (head.startsWith('\x89png') || (contentType || '').includes('png')) return 'png';
+    if ((contentType || '').includes('svg') || head.includes('<svg')) return 'svg';
+    if (head.startsWith('\x00\x00\x01\x00') || (contentType || '').includes('icon')) return 'ico';
+    if (head.startsWith('\xff\xd8') || (contentType || '').includes('jpeg')) return 'jpg';
+    if (head.includes('webp') || (contentType || '').includes('webp')) return 'webp';
+    return null;
+}
+function startFaviconFetch(key, homeUrl) {
+    const fetches = (S.faviconFetches ||= new Map());
+    if (!homeUrl || fetches.has(key) || typeof fetch !== 'function') return;
+    if (faviconKeyFile(key)) return;
+    fetches.set(key, true);
+    (async () => {
+        try {
+            const base = new URL(homeUrl);
+            let iconUrls = [];
+            try {
+                const page = await fetch(base.href, {redirect: 'follow', signal: AbortSignal.timeout(6000), headers: {'user-agent': 'Mozilla/5.0 VannevarCode'}});
+                if (page.ok) {
+                    const html = (await page.text()).slice(0, 400000);
+                    const linkTags = html.match(/<link\b[^>]*>/gi) || [];
+                    for (const tag of linkTags) {
+                        const rel = (tag.match(/\brel\s*=\s*["']?([^"'>\s]+)/i) || [])[1] || '';
+                        const href = (tag.match(/\bhref\s*=\s*["']?([^"'>\s]+)/i) || [])[1] || '';
+                        if (!href || !/icon/i.test(rel)) continue;
+                        try { iconUrls.push(new URL(href, base).href); } catch {}
+                    }
+                }
+            } catch {}
+            iconUrls.push(new URL('/favicon.ico', base).href);
+            let saved = null;
+            for (const iconUrl of [...new Set(iconUrls)].slice(0, 5)) {
+                try {
+                    const res = await fetch(iconUrl, {redirect: 'follow', signal: AbortSignal.timeout(6000), headers: {'user-agent': 'Mozilla/5.0 VannevarCode'}});
+                    if (!res.ok) continue;
+                    const buf = Buffer.from(await res.arrayBuffer());
+                    if (!buf.length || buf.length > MAX_ICON_BYTES) continue;
+                    const ext = iconExtForBuffer(buf, res.headers.get('content-type') || '');
+                    if (!ext) continue;
+                    fs.mkdirSync(faviconDir(), {recursive: true});
+                    const hash = crypto.createHash('sha256').update(key).digest('hex');
+                    const file = path.join(faviconDir(), `${hash}.${ext}`);
+                    fs.writeFileSync(file, buf);
+                    saved = file;
+                    break;
+                } catch {}
+            }
+            if (saved) {
+                (S.iconUris ||= new Map()).delete(saved);
+                broadcast();
+            }
+        } catch {}
+        finally { fetches.delete(key); }
+    })();
+}
+function faviconFor(key, homeUrl) {
+    const hit = faviconKeyFile(key);
+    if (hit) return hit;
+    startFaviconFetch(key, homeUrl);
+    return null;
+}
+function piExplicitIconFile(provider) {
+    for (const ext of ICON_EXTENSIONS) {
+        const file = path.join(ICONS_DIR, 'pi', `${provider}.${ext}`);
+        if (fs.existsSync(file)) return file;
+    }
+    return null;
+}
+function iconForPiProvider(provider) {
+    const own = piExplicitIconFile(provider);
+    if (own) return own;
+    const fav = faviconFor(`pi:${provider}`, piProviderHomeUrl(provider));
+    if (fav) return fav;
+    return generatedIcon('pi-' + provider) || defaultIcon();
 }
 
 // Profile icon lives next to the profile itself: ~/.claude/profiles/<name>.png|svg
@@ -2480,13 +3081,16 @@ function iconForProfile(name) {
     if (!name) return defaultIcon();
     const own = profileIconFile(name);
     if (own) return own;
-    // Anthropic subscription profile (empty env) without its own icon keeps the stock logo
-    if (Object.keys(profileEnv(name)).length === 0) return defaultIcon();
+    const home = claudeProfileHomeUrl(name);
+    const fav = faviconFor(`claude:${name}`, home);
+    if (fav) return fav;
     return generatedIcon(name) || defaultIcon();
 }
 
 function brandIconFor(panel) {
+    const sessionId = panel && S.activeSessionByPanel ? S.activeSessionByPanel.get(panel) : null;
     const profile = panelProfile(panel);
+    if (isPi(profile)) return iconForPiProvider(profile.slice(3));
     if (!profile) return null;
     const icon = iconForProfile(profile);
     return icon && icon !== defaultIcon() ? icon : null;
@@ -2502,7 +3106,7 @@ function stockLogoState(value) {
 }
 
 const BADGE_COLOR = { done: '#D97757', pending: '#3B82F6' };
-const MIME = { '.png': 'image/png', '.svg': 'image/svg+xml' };
+const MIME = { '.png': 'image/png', '.svg': 'image/svg+xml', '.ico': 'image/x-icon', '.webp': 'image/webp', '.jpg': 'image/jpeg' };
 
 // A stock indicator icon is the logo with a hole punched in the corner and a dot dropped into it.
 // Repeat that geometry over the profile icon, otherwise indication simply replaces the brand.
@@ -2567,6 +3171,12 @@ function profileIcons() {
         try {
             const uri = iconDataUri(iconForProfile(name));
             if (uri) out[name] = uri;
+        } catch {}
+    }
+    for (const entry of piCatalog()) {
+        try {
+            const uri = iconDataUri(iconForPiProvider(entry.provider));
+            if (uri) out['pi:' + entry.provider] = uri;
         } catch {}
     }
     return out;
@@ -2655,10 +3265,26 @@ function progressIcon(src, pixels) {
     } catch { return src; }
 }
 
+function tabSafeIcon(file) {
+    if (!file) return file;
+    const ext = path.extname(file).toLowerCase();
+    if (ext === '.svg' || ext === '.png') return file;
+    const data = iconDataUri(file);
+    if (!data) return file;
+    try {
+        const hash = crypto.createHash('sha256').update(data).digest('hex');
+        const out = path.join(ICONS_DIR, 'tab', `${hash}.svg`);
+        fs.mkdirSync(path.dirname(out), {recursive: true});
+        const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><image href="${data}" width="16" height="16"/></svg>`;
+        if (!fs.existsSync(out) || fs.readFileSync(out, 'utf8') !== svg) fs.writeFileSync(out, svg, 'utf8');
+        return out;
+    } catch { return file; }
+}
+
 function iconFor(panel, state) {
     const brand = brandIconFor(panel);
     const base = brand ? badgedIcon(brand, state) : defaultIcon(state) || defaultIcon();
-    return progressIcon(base, iconProgress(panel));
+    return tabSafeIcon(progressIcon(base, iconProgress(panel)));
 }
 
 function hookIcon(panel) {
@@ -2675,10 +3301,9 @@ function hookIcon(panel) {
             return d.get.call(panel);
         },
         set(value) {
-            const state = stockLogoState(value);
-            if (!state) return d.set.call(panel, value);
-            // Remembered so a later decorate() re-paints the icon in the state the extension last asked for
-            panel.__ccxIconState = state;
+            const detected = stockLogoState(value);
+            const state = detected || panel.__ccxIconState || 'idle';
+            if (detected) panel.__ccxIconState = detected;
             const icon = iconFor(panel, state);
             if (!icon) return d.set.call(panel, value);
             const uri = vscode.Uri.file(icon);
@@ -2707,6 +3332,8 @@ function post(webview, message) {
 // profile that matches settings.json now — for an untouched install that is the Anthropic subscription and
 // the stock mark. Where settings.json points somewhere no profile describes, we genuinely do not know.
 function fallbackIcon(icons) {
+    const defaultPi = defaultPiSelection();
+    if (defaultPi && icons['pi:' + defaultPi.provider]) return {name: 'pi:' + defaultPi.provider, uri: icons['pi:' + defaultPi.provider]};
     // A session with no binding of its own ran on the default provider now that one is set, so the row
     // shows that mark; without one it falls back to the profile settings.json points at, as before.
     const name = loadDefaultProfile() || profileFromSettings();
@@ -2747,7 +3374,7 @@ function watchFile(file, onChange) {
     if (!fs.existsSync(path.dirname(file))) return null;
     let timer = null;
     try {
-        return fs.watch(path.dirname(file), (_e, name) => {
+        return fs.watch(path.dirname(file), {persistent:false}, (_e, name) => {
             if (name && path.basename(file) !== name) return;
             clearTimeout(timer);
             timer = setTimeout(onChange, 200);
@@ -2995,11 +3622,15 @@ function ensureWatchers() {
     }
     if (!S.settingsWatcher) S.settingsWatcher = watchFile(SETTINGS_FILE, broadcast);
     if (!S.bindingsWatcher) S.bindingsWatcher = watchFile(BINDINGS_FILE, broadcast);
+    if (!S.cliWatcher) S.cliWatcher = watchFile(DEFAULT_CLI_FILE, broadcast);
+    if (!S.piBindingsWatcher) S.piBindingsWatcher = watchFile(PI_BINDINGS_FILE, broadcast);
+    if (!S.modelWatcher) S.modelWatcher = watchFile(path.join(DIR, 'model-preferences.json'), broadcast);
     if (!S.defaultWatcher) S.defaultWatcher = watchFile(DEFAULT_PROFILE_FILE, broadcast);
     if (!S.profilesWatcher) S.profilesWatcher = watchDir(PROFILES_DIR, broadcast);
     // Written by a different process — the MCP server, from whichever run happens to probe next — so
     // the panel only ever learns a provider went down by watching the file it lands in.
     if (!S.healthWatcher) S.healthWatcher = watchFile(HEALTH_FILE, broadcast);
+    if (!S.piHealthWatcher) S.piHealthWatcher = watchFile(PI_HEALTH_FILE, broadcast);
     if (!S.extensionsWatcher) {
         // An extension install writes a whole tree and then renames it into place, so the burst is long
         // — 200 ms would spawn the patcher at a half-written folder
@@ -3095,7 +3726,7 @@ function webviewAlive(webview) {
 // the channel gave us, and never create a binding. Getting that wrong writes a profile against a
 // session the user never switched, and the wrong provider then sticks to it.
 function noteSessionId(webview, sessionId, weak = false) {
-    if (!sessionId || webview.__ccxSessionId === sessionId) return;
+    if (!sessionId || (webview.__ccxSessionId === sessionId && (weak || !webview.__ccxSessionWeak))) return;
     if (weak && webview.__ccxSessionId) return;
     webview.__ccxSessionId = sessionId;
     // A cache tier belongs to one conversation. The next cached response establishes it again; carrying
@@ -3103,8 +3734,7 @@ function noteSessionId(webview, sessionId, weak = false) {
     delete webview.__ccxPromptCacheTier;
     // Remembered so a later ccx:apply does not bind against an id only a weak source ever confirmed
     webview.__ccxSessionWeak = weak;
-    const forTab = S.profileByWebview.get(webview);
-    if (forTab && !weak) setBinding(sessionId, forTab);
+    if (!weak) bindTab(webview, sessionId);
     const panel = panelFor(webview);
     if (panel) {
         S.activeSessionByPanel.set(panel, sessionId);
@@ -3133,7 +3763,7 @@ function sdkUsage(sdk) {
 // the rule the rest of this file follows, and one small read per assistant turn is not worth a
 // watcher of its own.
 function declaredCacheTtl(name) {
-    if (!name) return 0;
+    if (!name || isPi(name)) return 0;
     const raw = readJson(path.join(PROFILES_DIR, name + '.json'));
     const c = raw && raw.cache;
     const ttl = c && Number(c.ttlMinutes);
@@ -3231,12 +3861,31 @@ function attachWebview(webview) {
             const sessionId = fresh ? require('crypto').randomUUID() : resume;
             // The tab keeps the id it resumes: the session is still that one until the CLI says
             // otherwise, and the profile that goes with it is looked up under that id.
-            if (resume) webview.__ccxSessionId = resume;
+            const repeat = m.channelId && webview.__ccxChannelId === m.channelId && !resume;
+            const picked = webview.__ccxApplyModelDefault === true;
+            if (!picked && !repeat) {
+                S.profileByWebview.delete(webview);
+                webview.__ccxSessionModel = null;
+            }
+            if (resume || !repeat) webview.__ccxSessionId = resume;
+            const route = routeFor(resume, webview);
+            // Dropping a draft resume must not discard the explicit choice made before the first turn.
+            if (fresh && !picked && !isPi(route.profile)) {
+                route.model = (repeat && webview.__ccxSessionModel) ||
+                    (resume && modelPreferences.getSession(resume, route.profile || 'claude')) || undefined;
+            }
+            const {profile,model} = route;
+            S.profileByWebview.set(webview,profile);
+            webview.__ccxSessionModel = model;
+            if (resume && !fresh) bindTab(webview, resume);
+            S.pendingProfile = null;
             // The channel id was only ever logged before this. It is the key the session manager will
             // hand over with, so it is kept — and the previous one dropped, unless another tab is still
             // pointing at it, because a relaunch is a new channel with a new id.
             if (typeof m.channelId === 'string' && m.channelId) {
                 const previous = webview.__ccxChannelId;
+                const previousKey = launchRecords.get(previous)?.effortKey;
+                if (previousKey && S.piProxy?.child?.connected) S.piProxy.child.send({type:'forget-effort',key:previousKey});
                 webview.__ccxChannelId = m.channelId;
                 setChannel(m.channelId, {});
                 if (previous && previous !== m.channelId && ![...S.webviews].some((w) => w !== webview && w.__ccxChannelId === previous)) {
@@ -3245,19 +3894,13 @@ function attachWebview(webview) {
                 }
                 // The launch record is the honest answer to "which tab is this CLI for": the tab
                 // that asked to launch, under the id that launch will report.
-                launchRecords.set(m.channelId, { sessionId, webview, fresh,
+                launchRecords.set(m.channelId, { sessionId, webview, fresh, route, draftFrom:fresh ? resume : null,
                     applyModelDefault: webview.__ccxApplyModelDefault === true });
                 webview.__ccxApplyModelDefault = false;
             }
-            S.pendingProfile = S.profileByWebview.get(webview) || getBinding(resume) || null;
-            dlog('launch_claude', { channelId: m.channelId, resume: resume || null, session: sessionId, profile: S.pendingProfile });
-            // A default provider routes through the same local adapter as a picked one, so its proxy has
-            // to be up before the first request; envFor will resolve to it the same way.
-            if (S.pendingProfile) ensureProxy(S.pendingProfile);
-            else {
-                const def = loadDefaultProfile();
-                if (def) ensureProxy(def);
-            }
+            if (isPi(profile)) ensurePiProxy();
+            else if (profile) ensureProxy(profile);
+            dlog('launch_claude', {channelId:m.channelId, resume, session:sessionId, profile, model});
             // The capability is issued before the CLI is started and belongs to this tab alone:
             // a new tab gets its own session id and its own capability.
             if (progressAvailable() && sessionId) {
@@ -3274,6 +3917,7 @@ function attachWebview(webview) {
         // unless the profile routes through 127.0.0.1 and that port is actually closed.
         if (m.type === 'io_message') {
             const profile = effectiveProfile(webview.__ccxSessionId, webview);
+            if (isPi(profile)) { ensurePiProxy(); return; }
             if (profile && localProxyPort(profile)) ensureProxy(profile);
             return;
         }
@@ -3328,25 +3972,31 @@ function attachWebview(webview) {
             S.agentRunsStamp = null;
             wakeAgentRuns();
         } else if (m.type === 'ccx:models') {
-            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            const profile = isPi(m.profile) ? m.profile : effectiveProfile(webview.__ccxSessionId, webview) || null;
             if ((m.profile || null) !== profile) return;
             catalogFor(profile, m.refresh === true).then((result) => {
-                if ((effectiveProfile(webview.__ccxSessionId, webview) || null) !== profile) return;
+                if (!isPi(profile) && (effectiveProfile(webview.__ccxSessionId, webview) || null) !== profile) return;
                 post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
                     ...result, preferences: modelPreferences.get(profile || 'claude') });
             }).catch(() => post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
                 available: false, models: [], error: 'Model catalog unavailable.' }));
         } else if (m.type === 'ccx:modelSelected') {
-            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            const profile = isPi(m.profile) ? m.profile : effectiveProfile(webview.__ccxSessionId, webview) || null;
             if ((m.profile || null) !== profile) return;
             const sid = typeof m.sessionId === 'string' && m.sessionId ? m.sessionId : webview.__ccxSessionId;
             if (!sid) return;
             try {
-                modelPreferences.setSession(sid, profile || 'claude', m.model);
+                const launch = launchRecords.get(webview.__ccxChannelId);
+                if (m.channelId && m.channelId !== webview.__ccxChannelId) return;
+                if (launch?.webview === webview && launch.identity?.profile === profile && validModelId(m.model)) launch.identity.model = m.model;
+                const target = launch?.webview === webview && launch.draftFrom === sid ? launch.sessionId : sid;
+                modelPreferences.setSession(target, profile || 'claude', m.model);
+                webview.__ccxSessionModel = m.model;
+                webview.__ccxApplyModelDefault = false;
                 post(webview, { type: 'ccx:state', ...stateFor(webview.__ccxSessionId || sid, webview) });
             } catch {}
         } else if (m.type === 'ccx:modelPreference') {
-            const profile = effectiveProfile(webview.__ccxSessionId, webview) || null;
+            const profile = isPi(m.profile) ? m.profile : effectiveProfile(webview.__ccxSessionId, webview) || null;
             if ((m.profile || null) !== profile) return;
             try {
                 const preferences = modelPreferences.update(profile || 'claude', m.action, m.id);
@@ -3365,8 +4015,7 @@ function attachWebview(webview) {
             // The webview tracks the active channel itself, so this id is authoritative
             webview.__ccxSessionId = m.sessionId || null;
             webview.__ccxSessionWeak = false;
-            const forTab = S.profileByWebview.get(webview);
-            if (webview.__ccxSessionId && forTab) setBinding(webview.__ccxSessionId, forTab);
+            bindTab(webview, webview.__ccxSessionId);
             for (const p of S.panels.keys()) {
                 const view = readPanelWebview(p);
                 if (!view) { dropPanel(p); continue; }
@@ -3381,10 +4030,14 @@ function attachWebview(webview) {
         } else if (m.type === 'ccx:apply') {
             const name = m.name || null;
             try {
+                if (isPi(name) && !piAvailable()) throw Error('Pi CLI not found. Install Pi or select Claude Code.');
+                if (isPi(name) && !validModelId(m.model)) throw new Error('Choose a Pi model first.');
                 S.profileByWebview.set(webview, name);
+                webview.__ccxSessionModel = isPi(name) ? m.model : null;
                 webview.__ccxApplyModelDefault = true;
-                S.pendingProfile = name;
-                if (name) {
+                S.pendingProfile = isPi(name) ? null : name;
+                if (isPi(name)) ensurePiProxy();
+                else if (name) {
                     ensureProxy(name);
                     warnSettingsOverride(name);
                 }
@@ -3396,11 +4049,12 @@ function attachWebview(webview) {
                 // as state.sessionId and resumes on it, so handing it a guess would reopen the wrong
                 // conversation. Sending null leaves it on its own per-channel record, which is right.
                 const known = (webview.__ccxSessionWeak ? null : webview.__ccxSessionId) || m.sessionId || null;
-                if (known) setBinding(known, name);
+                bindTab(webview, known);
                 broadcast();
                 dlog('ccx:apply', { name, sessionId: known, bound: Boolean(known) });
                 post(webview, { type: 'ccx:applied', sessionId: known, name });
             } catch (e) {
+                post(webview,{type:'ccx:applyFailed'});
                 vscode.window.showErrorMessage(`Provider switch failed: ${e.message}`);
             }
         } else if (m.type === 'ccx:openResource') {
@@ -3416,6 +4070,44 @@ function attachWebview(webview) {
                     suggestions: result ? result.suggestions : null,
                 });
             });
+        } else if (m.type === 'ccx:recoverRoute') {
+            replayPiRoute(webview,m.channelId);
+        } else if (m.type === 'ccx:commands' || m.type === 'ccx:invokeCommand') {
+            const channel = webview.__ccxChannelId;
+            const launch = launchRecords.get(channel);
+            const reply = result => post(webview,{type:'ccx:commandsReply',seq:m.seq,...result});
+            if (!piAvailable()) return reply({error:'Pi CLI not found.'});
+            if (!vscode.workspace.isTrusted || S.channelManagers.get(channel)?.isConfined?.())
+                return reply({error:'Pi commands require a trusted workspace.'});
+            const child = ensurePiProxy().child;
+            if (!child?.connected) return reply({error:'Pi is unavailable.'});
+            const invoke=m.type==='ccx:invokeCommand';
+            if (invoke && (!launch?.effortKey || launch.effortKey!==m.route || !isPi(launch.route?.profile) || launch.webview!==webview))
+                return reply({error:'Pi chat changed.'});
+            const key = crypto.randomUUID();
+            const timer = setTimeout(()=>done({error:'Pi command discovery timed out.'}),15000);
+            function done(result) {
+                clearTimeout(timer);
+                child.off('message',receive);
+                reply(result);
+            }
+            function receive(event) {
+                if (event?.type !== 'commands' || event.key !== key) return;
+                if (channel !== webview.__ccxChannelId || launchRecords.get(channel) !== launch)
+                    return done({error:'Chat changed. Reopen Slash commands.'});
+                done({ok:!event.error,error:event.error,commands:event.commands});
+            }
+            child.on('message',receive);
+            child.send(invoke ? {type:'invoke',key,route:m.route,text:m.text,source:m.source} : {type:'commands',key,hooks:piContext(launch?.piCwd)},err=>{if(err)done({error:'Pi is unavailable.'});});
+        } else if (m.type === 'ccx:piFiles') {
+            piFilesRequest(webview,m).then(result=>post(webview,{type:'ccx:filesReply',seq:m.seq,ok:true,...result}),
+                error=>post(webview,{type:'ccx:filesReply',seq:m.seq,ok:false,error:error instanceof SyntaxError ? 'Invalid Pi configuration' : error.message}));
+        } else if (m.type === 'ccx:piHooks' || m.type === 'ccx:piPlugins') {
+            piHookRequest(webview,m).then(result=>post(webview,{type:'ccx:hooksReply',seq:m.seq,ok:true,...result}),
+                error=>post(webview,{type:'ccx:hooksReply',seq:m.seq,ok:false,error:error instanceof SyntaxError ? 'Invalid Pi configuration' : error.message}));
+        } else if (m.type === 'ccx:piMcp') {
+            piMcpRequest(webview,m).then(result=>post(webview,{type:'ccx:mcpReply',seq:m.seq,ok:true,...result}),
+                error=>post(webview,{type:'ccx:mcpReply',seq:m.seq,ok:false,error:error instanceof SyntaxError ? 'Invalid Pi MCP JSON' : error.message}));
         } else if (m.type === 'ccx:agentTranscript') {
             post(webview, { type: 'ccx:agentReply', seq: m.seq, ...agentTranscript(m.session) });
         } else if (m.type === 'ccx:stopAgent') {
@@ -3437,10 +4129,36 @@ function attachWebview(webview) {
             broadcast();
         } else if (m.type === 'ccx:setDefault') {
             const name = m.name || null;
+            if (isPi(name)) {
+                if (piAvailable() && validModelId(m.model)) saveDefaultCli({provider:name.slice(3),model:m.model});
+                broadcast();
+                return;
+            }
             saveDefaultProfile(name);
             if (name) warnSettingsOverride(name);
             // Every tab's picker draws the same default marker, so all of them have to be told.
             broadcast();
+        } else if (m.type === 'ccx:setDefaultCli') {
+            try {
+                if (m.cli==='pi' && !piAvailable()) throw Error('Pi CLI not found.');
+                const change = {cli:m.cli === 'pi' ? 'pi' : 'claude'};
+                if (typeof m.provider === 'string' && m.provider && validModelId(m.model)) {
+                    change.provider = m.provider;
+                    change.model = m.model;
+                    if (m.setModel) modelPreferences.update('pi:' + m.provider, 'default', m.model);
+                }
+                saveDefaultCli(change);
+                broadcast();
+            } catch (e) { vscode.window.showErrorMessage('Could not save CLI defaults: ' + e.message); }
+        } else if (m.type === 'ccx:effort') {
+            const launch = launchRecords.get(webview.__ccxChannelId);
+            if (launch?.webview !== webview || !launch.effortKey || launch.effortKey !== m.effortKey || !isPi(launch.route?.profile)) return;
+            if (!['off','minimal','low','medium','high','xhigh','max'].includes(m.level)) return;
+            const child = ensurePiProxy().child;
+            if (child?.connected) child.send({type:'effort',key:launch.effortKey,seq:m.seq,provider:launch.route.profile.slice(3),model:launch.route.model,level:m.level,
+                hooks:vscode.workspace.isTrusted ? launch.piHooks : undefined});
+        } else if (m.type === 'ccx:piHealth') {
+            refreshPiHealth(m.refresh === true);
         } else if (m.type === 'ccx:openProfile') {
             openProfileFile(m.name);
         } else if (m.type === 'ccx:chatgptLogin') {
@@ -3858,7 +4576,10 @@ async function relayControl(message, command, value) {
     }, 15000);
     timer.unref?.();
     relayControls.set(requestId, { target, sessionId, message, timer });
-    post(target, { type: 'ccx:relayControl', requestId, command, value, sessionId });
+    const profile = effectiveProfile(sessionId,target);
+    const models = isPi(profile) && (command === 'models' || command === 'model')
+        ? (await catalogFor(profile)).models : undefined;
+    post(target, {type:'ccx:relayControl', requestId, command, value, sessionId, profile, models});
 }
 
 // The sessions a tab may see delegated work for: its own runs plus everything reachable through
@@ -4252,7 +4973,7 @@ function relayCommand(message, text) {
             reply = runs.length
                 ? 'Active delegated agents for ' + title(target) + ':\n' + runs.map((run) => {
                     const label = run.description || 'Agent ' + run.session.slice(0, 8);
-                    const profile = run.profile ? ' [' + run.profile + (run.model ? '/' + run.model : '') + ']' : '';
+                    const profile = ' [' + channelsProviderModel({providerProfile:run.profile,requestedModel:run.model,servedModel:run.servedModel}) + ']';
                     const elapsed = run.startedAt ? ' — ' + Math.max(0, Math.floor((Date.now() - run.startedAt) / 1000)) + 's' : '';
                     return '• ' + label + profile + elapsed;
                 }).join('\n')
@@ -4266,7 +4987,7 @@ function relayCommand(message, text) {
     }
     if (command !== 'agents') {
         if (command === 'providers') {
-            reply = listProfiles().join('\n') || 'No provider profiles.';
+            reply = listProfiles().concat(piCatalog().map(p => 'pi:' + p.provider)).join('\n') || 'No provider profiles.';
         } else if (command === 'commands') {
             reply = 'Vannevar commands:\n/commands — show this list\n/tabs — list open tabs\n/tab <number> — select a tab from the latest /tabs list\n/session — show the receiving tab\n/agents — list active delegated agents for this tab\n/models — list models\n/model <value> — change model\n/effort <level> — change effort\n/mode <mode> — change permission mode (elevated modes require IDE confirmation)\n/providers — list provider profiles\n/provider <name> — switch provider and restart the tab\n\n/agents shows Vannevar delegated runs only, not native Claude Code subagents. Other messages go to the selected tab. Omit a setting value to read it.';
         } else if (command === 'tabs') {

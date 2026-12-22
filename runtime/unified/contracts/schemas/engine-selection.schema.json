@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/engine-selection.schema.json",
+  "title": "EngineSelection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["engineId", "providerProfileId", "modelId"],
+  "properties": {
+    "engineId": {"type": "string", "minLength": 1},
+    "providerProfileId": {"type": "string", "minLength": 1},
+    "modelId": {"type": "string", "minLength": 1}
+  }
+}

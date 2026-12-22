@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/event-ref.schema.json",
+  "title": "EventRef",
+  "description": "Generation-qualified reference to one canonical journal event. ownerEpoch and runtime generation are separate coordinates.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["journalId", "journalGenerationId", "seq"],
+  "properties": {
+    "journalId": {"type": "string", "format": "uuid"},
+    "journalGenerationId": {"type": "string", "format": "uuid"},
+    "seq": {"type": "integer", "minimum": 1}
+  }
+}

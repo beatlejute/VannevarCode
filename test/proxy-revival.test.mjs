@@ -14,7 +14,14 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import assert from 'node:assert';
 
-const PORT = 8799; // not the real 8787 — this must never collide with a live adapter
+let probes = 0;
+const server = createServer((socket) => {
+    probes++;
+    socket.destroy();
+});
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+
+const PORT = server.address().port;
 const home = join(tmpdir(), `ccx-revive-${process.pid}`);
 const profiles = join(home, '.claude', 'profiles');
 const runtime = join(home, '.claude', 'vannevar');
@@ -115,13 +122,6 @@ try {
 }
 
 // Stand in for the port the adapter would hold, and count the probes that reach it.
-let probes = 0;
-const server = createServer((socket) => {
-    probes++;
-    socket.destroy();
-});
-await new Promise((resolve) => server.listen(PORT, '127.0.0.1', resolve));
-
 function fakeWebview() {
     const handlers = [];
     const webview = {

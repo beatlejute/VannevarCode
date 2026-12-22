@@ -1,0 +1,58 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://vannevarcode.local/unified/contracts/v1/mapping-record.schema.json",
+  "title": "EventRefMappingRecord",
+  "oneOf": [
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "migrationId", "source", "target", "capturedSourceCursor", "mappingSchemaVersion", "ruleVersion"],
+      "properties": {
+        "type": {"const": "ref_mapping_started"},
+        "migrationId": {"type": "string", "minLength": 1},
+        "source": {"$ref": "#/$defs/coordinates"},
+        "target": {"$ref": "#/$defs/coordinates"},
+        "capturedSourceCursor": {"$ref": "event-ref.schema.json"},
+        "mappingSchemaVersion": {"const": 1},
+        "ruleVersion": {"type": "string", "minLength": 1}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "migrationId", "batchIndex", "entries"],
+      "properties": {
+        "type": {"const": "ref_mapping_batch"},
+        "migrationId": {"type": "string", "minLength": 1},
+        "batchIndex": {"type": "integer", "minimum": 0},
+        "entries": {"type": "array", "minItems": 1, "items": {"type": "object"}}
+      }
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "migrationId", "startedRef", "batchCount", "entryCount", "firstBatchRef", "lastBatchRef", "coverage"],
+      "properties": {
+        "type": {"const": "ref_mapping_committed"},
+        "migrationId": {"type": "string", "minLength": 1},
+        "startedRef": {"$ref": "event-ref.schema.json"},
+        "batchCount": {"type": "integer", "minimum": 0},
+        "entryCount": {"type": "integer", "minimum": 0},
+        "firstBatchRef": {"oneOf": [{"$ref": "event-ref.schema.json"}, {"type": "null"}]},
+        "lastBatchRef": {"oneOf": [{"$ref": "event-ref.schema.json"}, {"type": "null"}]},
+        "coverage": {"type": "object"}
+      }
+    }
+  ],
+  "$defs": {
+    "coordinates": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["journalId", "journalGenerationId"],
+      "properties": {
+        "journalId": {"type": "string", "format": "uuid"},
+        "journalGenerationId": {"type": "string", "format": "uuid"}
+      }
+    }
+  }
+}

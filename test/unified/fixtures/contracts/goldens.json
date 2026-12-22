@@ -1,0 +1,96 @@
+{
+  "ids": {
+    "journalId": "11111111-1111-4111-8111-111111111111",
+    "journalGenerationId": "22222222-2222-4222-8222-222222222222",
+    "otherGenerationId": "33333333-3333-4333-8333-333333333333"
+  },
+  "eventRef": {
+    "journalId": "11111111-1111-4111-8111-111111111111",
+    "journalGenerationId": "22222222-2222-4222-8222-222222222222",
+    "seq": 7
+  },
+  "otherGenerationRef": {
+    "journalId": "11111111-1111-4111-8111-111111111111",
+    "journalGenerationId": "33333333-3333-4333-8333-333333333333",
+    "seq": 7
+  },
+  "event": {
+    "schemaVersion": 1,
+    "type": "message",
+    "workspaceScopeId": "scope-1",
+    "logicalSessionId": "session-1",
+    "seq": 7,
+    "ownerEpoch": 3,
+    "segmentId": "segment-1",
+    "runtimeId": "runtime-1",
+    "generation": 2,
+    "purpose": "user",
+    "visibility": "conversation",
+    "timestamp": "2026-12-17T10:00:00.000Z",
+    "correlationId": "correlation-1",
+    "contentPolicy": "original",
+    "payload": {"text": "hello"}
+  },
+  "selection": {
+    "engineId": "test/alpha",
+    "providerProfileId": "profile-a",
+    "modelId": "model-a"
+  },
+  "plannedPrompt": {
+    "schemaVersion": 1,
+    "attemptId": "attempt-1",
+    "kind": "prompt",
+    "logicalSessionId": "session-1",
+    "agentId": "agent-1",
+    "segmentId": "segment-1",
+    "ownerEpoch": 3,
+    "runtimeId": "runtime-1",
+    "generation": 2,
+    "runId": "run-1",
+    "purpose": "user",
+    "sourceRefs": [{"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7}],
+    "queueItemRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7}
+  },
+  "nativeLoadDescriptor": {
+    "schemaVersion": 1,
+    "launchReservationRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7},
+    "sourceStateRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7},
+    "configDigest": "sha256:config",
+    "nativeOwnershipKey": {"engineId": "test/alpha", "hostAuthority": "local-host", "nativeStoreIdentity": "native-store-1", "nativeSessionRef": "native-session-1"},
+    "method": {"id": "load", "version": 1},
+    "nativeCursor": null
+  },
+  "nativeContinuationDescriptor": {
+    "schemaVersion": 1,
+    "attemptId": "attempt-2",
+    "requestRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7},
+    "sourceStateRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7},
+    "configDigest": "sha256:config",
+    "nativeOwnershipKey": {"engineId": "test/alpha", "hostAuthority": "local-host", "nativeStoreIdentity": "native-store-1", "nativeSessionRef": "native-session-1"},
+    "method": {"id": "continue", "version": 1},
+    "nativeCursor": {"schemaId": "cursor.alpha", "schemaVersion": 1, "value": {"token": "abc"}}
+  },
+  "providerBinding": {
+    "schemaVersion": 1,
+    "installBinding": "install-1",
+    "hostAuthority": "local-host",
+    "providerControlRootId": "root-1",
+    "initializationOperationId": "op-1",
+    "initializationOwnerInstanceId": "owner-1",
+    "revision": 1
+  },
+  "terminalProof": {
+    "schemaVersion": 1,
+    "retirementId": "retirement-1",
+    "deletionMarker": "marker-1",
+    "workspaceScopeId": "scope-1",
+    "logicalSessionId": "session-1",
+    "runtimeId": "runtime-1",
+    "launchRef": {"journalId": "11111111-1111-4111-8111-111111111111", "journalGenerationId": "22222222-2222-4222-8222-222222222222", "seq": 7},
+    "proofClass": "surviving_handle",
+    "predicateId": "ActiveProcessesZero",
+    "predicateVersion": 1,
+    "observedOutcome": "complete",
+    "declaredBounds": {"maxEncodedBytes": 8192, "artifactCapBytes": 67108864}
+  }
+}

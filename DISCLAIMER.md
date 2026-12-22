@@ -45,3 +45,9 @@ Patch signatures are verified against the Claude Code releases listed as
 `verifiedAgainst` in `package.json`, and the notification says so when the patch goes
 onto a release that is not among them. When a signature no longer matches, the patcher
 reports which one and stops without touching the files.
+
+## External CLIs
+
+Claude Code and Pi are installed separately and remain subject to their own licenses and provider
+terms. Selecting Pi does not remove the Claude Code patch or change its terms. Tool execution and
+permission decisions remain with Claude Code. Model capabilities and Auto availability may differ.

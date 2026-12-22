@@ -1,0 +1,32 @@
+import {createRequire} from 'node:module';
+import {mkdtempSync,readFileSync,writeFileSync,mkdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import assert from 'node:assert/strict';
+const {createPiMcp}=createRequire(import.meta.url)('../runtime/pi-mcp.cjs');
+const root=mkdtempSync(join(tmpdir(),'pi-mcp-'));
+const agent=join(root,'agent'), cwd=join(root,'workspace');
+mkdirSync(agent);mkdirSync(join(cwd,'.pi'),{recursive:true});
+const file=join(agent,'mcp.json');
+const write=(file,value)=>writeFileSync(file,JSON.stringify(value));
+try {
+    write(file,{other:true,mcpServers:{same:{command:'test',env:{TOKEN:'private-marker'}},off:{enabled:false,command:'test'},secret:{command:'test',exposure:'hidden'}}});
+    write(join(cwd,'.pi','mcp.json'),{mcpServers:{same:{enabled:false},project:{command:'local'}}});
+    const m=createPiMcp({agent,cwd,home:root,trusted:true});
+    assert.deepEqual(Object.keys(m.servers()),['pi_same']);
+    write(join(agent,'trust.json'),{[cwd]:true});
+    assert.deepEqual(Object.keys(m.servers()),['pi_project']);
+    assert.deepEqual(createPiMcp({agent,cwd,home:root,trusted:false}).servers(),{});
+    m.change('add','demo','user',{transport:'http',url:'https://example.invalid/mcp',headers:['X-Test: value']});
+    assert.equal(m.servers().pi_demo.headers['X-Test'],'value');
+    assert.throws(()=>m.change('add','demo','user',{transport:'stdio',command:'other'}));
+    m.change('toggle','demo','user',false);assert(!m.servers().pi_demo);
+    m.change('remove','demo','user');assert.equal(JSON.parse(readFileSync(file)).other,true);
+    const rows=m.rows([{name:'pi_project',status:'connected',tools:[{name:'ping',description:'private-marker'}]}]);
+    assert(!JSON.stringify(rows).includes('private-marker'));
+    assert.equal(rows.find(r=>r.name==='project').tools[0].name,'ping');
+    assert.equal(rows.find(r=>r.name==='same').status,'disabled');
+    assert.throws(()=>m.change('add','bad','local',{transport:'stdio',command:'test'}));
+    write(file,{mcpServers:{}});writeFileSync(file,'{broken');assert.throws(()=>m.change('add','demo','user',{transport:'stdio',command:'test'}));
+    assert.equal(readFileSync(file,'utf8'),'{broken');
+} finally {rmSync(root,{recursive:true,force:true});}

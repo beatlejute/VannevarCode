@@ -31,6 +31,16 @@ function pricing(input, output, cacheRead, cacheWrite, currency = 'USD') {
     p.unit = '1M tokens';
     return p;
 }
+function effortMetadata(item) {
+    const capability = item.capabilities?.effort;
+    const listed = item.supported_reasoning_levels ?? item.supportedEffortLevels;
+    if (capability?.supported === false || item.supportsEffort === false) return {effortLevels:[]};
+    const order = ['low','medium','high','xhigh','max'];
+    if (Array.isArray(listed)) return {effortLevels:order.filter(level => listed.some(v => (v?.effort ?? v) === level))};
+    if (capability && order.some(level => level in Object(capability)))
+        return {effortLevels:order.filter(level => capability[level]?.supported === true || capability[level] === true)};
+    return {};
+}
 function normalizeAnthropic(item) {
     if (!item || typeof item.id !== 'string') return null;
     const raw = item.pricing;
@@ -44,7 +54,7 @@ function normalizeAnthropic(item) {
         price = pricing(raw.input_usd_per_1m, raw.output_usd_per_1m,
             raw.cache_read_usd_per_1m, raw.cache_write_usd_per_1m, 'USD');
     }
-    return { id: item.id, name: item.display_name || item.label || item.name || item.id, ...(price ? { pricing: price } : {}) };
+    return { ...effortMetadata(item), id: item.id, name: item.display_name || item.label || item.name || item.id, ...(price ? { pricing: price } : {}) };
 }
 function perTokenPricing(raw) {
     return pricing(scale(raw.prompt), scale(raw.completion),
@@ -54,7 +64,7 @@ function normalizeOpenAI(item, openRouter) {
     if (!item || typeof item.id !== 'string') return null;
     let price;
     if (openRouter && item.pricing) price = perTokenPricing(item.pricing);
-    return { id: item.id, name: item.name || item.id, ...(price ? { pricing: price } : {}) };
+    return { ...effortMetadata(item), id: item.id, name: item.name || item.id, ...(price ? { pricing: price } : {}) };
 }
 function normalizeCatalogResponse(kind, body, options = {}) {
     const models = [];
@@ -79,7 +89,7 @@ function normalizeCatalogResponse(kind, body, options = {}) {
         const listed = body.models
             .filter((item) => typeof item?.slug === 'string' && item.slug && item.visibility !== 'hide')
             .sort((a, b) => (a.priority ?? Number.MAX_SAFE_INTEGER) - (b.priority ?? Number.MAX_SAFE_INTEGER));
-        for (const item of listed) add({ id: item.slug, name: item.display_name || item.slug });
+        for (const item of listed) add({ ...effortMetadata(item), id: item.slug, name: item.display_name || item.slug });
         return models;
     }
     const list = body?.data;

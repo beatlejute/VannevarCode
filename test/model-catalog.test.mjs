@@ -154,3 +154,6 @@ assert.deepEqual(normalizeCatalogResponse('gemini', { models: [
     { name: 'models/gem', displayName: 'Gem', supportedGenerationMethods: ['generateContent'] },
 ] }), [{ id: 'gem', name: 'Gem' }]);
 console.log('model-catalog tests passed');
+
+assert.deepEqual(normalizeCatalogResponse('codex',{models:[{slug:'a',supported_reasoning_levels:[{effort:'low'},{effort:'high'}]}]})[0].effortLevels,['low','high']);
+assert.deepEqual(normalizeCatalogResponse('anthropic',{data:[{id:'a',capabilities:{effort:{supported:true,low:{supported:true},high:{supported:true},max:{supported:false}}}}]})[0].effortLevels,['low','high']);
