@@ -15,14 +15,14 @@ const {
 } = require('../runtime/progress-broker.js');
 
 const IS_WIN = process.platform === 'win32';
-const ROOT = mkdtempSync(join(tmpdir(), 'ccx-progress-security-'));
+const ROOT = mkdtempSync(join(tmpdir(), 'ps-'));
 let seq = 0;
 const openSockets = new Set();
 const brokers = new Set();
 
 function endpoint() {
     const id = `${process.pid}-${++seq}`;
-    return IS_WIN ? `\\\\.\\pipe\\vpr-sec-${id}` : join(ROOT, `vpr-sec-${id}.sock`);
+    return IS_WIN ? `\\\\.\\pipe\\vpr-sec-${id}` : join(ROOT, `s${seq}.sock`);
 }
 
 function sha256(text) {

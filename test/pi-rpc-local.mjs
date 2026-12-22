@@ -35,7 +35,7 @@ const provider=createServer(async(req,res)=>{
 provider.listen(0,'127.0.0.1');await once(provider,'listening');
 writeFileSync(join(dir,'models.json'),JSON.stringify({providers:{localprobe:{api:'openai-completions',apiKey:'fixture',baseUrl:`http://127.0.0.1:${provider.address().port}/v1`,models:[{id:'probe',input:['text','image']}]}}}));
 const token=randomUUID();
-const child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/proxy/pi-server.mjs',import.meta.url)),'--port','0'],{cwd:dir,env:{...process.env,PI_OFFLINE:'1',PI_CODING_AGENT_DIR:dir,VANNEVAR_PI_CWD:dir,VANNEVAR_PI_TOKEN:token},stdio:['ignore','pipe','inherit','ipc']});
+const child=spawn(process.execPath,[fileURLToPath(new URL('../runtime/proxy/pi-server.mjs',import.meta.url)),'--port','0'],{cwd:dir,env:{...process.env,NO_PROXY:'127.0.0.1,localhost',no_proxy:'127.0.0.1,localhost',PI_OFFLINE:'1',PI_CODING_AGENT_DIR:dir,VANNEVAR_PI_CWD:dir,VANNEVAR_PI_TOKEN:token},stdio:['ignore','pipe','inherit','ipc']});
 try {
     const [line]=await once(child.stdout,'data');const port=String(line).trim().split(':').pop();
     const messages=[{role:'user',content:[{type:'text',text:'test'},{type:'image',source:{type:'base64',media_type:'image/png',data:png}}]}];
@@ -132,7 +132,7 @@ try {
         writeFileSync(join(dir,'probe.txt'),'before');
         const env = {PATH:process.env.PATH,SystemRoot:process.env.SystemRoot,TEMP:dir,TMP:dir,HOME:dir,USERPROFILE:dir,
             ENABLE_TOOL_SEARCH:'false',CLAUDE_CONFIG_DIR:join(dir,'config'),ANTHROPIC_BASE_URL:`http://127.0.0.1:${port}/pi/localprobe/probe`,
-            ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${key}`,ANTHROPIC_AUTH_TOKEN:token,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',NO_PROXY:'localhost,127.0.0.1'};
+            ANTHROPIC_CUSTOM_HEADERS:`X-Vannevar-Route: ${key}`,ANTHROPIC_AUTH_TOKEN:token,CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC:'1',NO_PROXY:'localhost,127.0.0.1',no_proxy:'localhost,127.0.0.1'};
         if(mode==='slash') await authorize('[Pi command] /demo value');
         expansionSeen=false;
         const proc=spawn(process.argv[2],['--bare','--no-session-persistence','--strict-mcp-config','--permission-mode',['degraded','slash'].includes(mode)?'default':mode,
