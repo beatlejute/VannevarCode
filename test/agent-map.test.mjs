@@ -11,7 +11,9 @@
 //      entries, put back when the app rewrites the Map, never written twice for nothing — and routes
 //      the card's two buttons for its own ids to the host instead of the CLI;
 //   4. the row the app draws leads with the time the run was called, in front of the duration and the
-//      token count it already showed.
+//      token count it already showed;
+//   5. the timeline rows the conversation itself draws get the reported stage under them — count,
+//      stage, bar — swept when their row goes away.
 //
 //   node test/agent-map.test.mjs
 
@@ -182,23 +184,54 @@ class El {
         this.tagName = tag;
         this.children = [];
         this.className = '';
-        this.textContent = '';
+        this._text = '';
         this.dataset = {};
         this.style = {};
     }
+    // The real setter drops every child; the repaint of a stage relies on that.
+    set textContent(v) {
+        this._text = v;
+        if (v === '') this.children = [];
+    }
+    get textContent() { return this._text; }
     setAttribute() {}
     getAttribute() { return null; }
-    appendChild(n) { this.children.push(n); return n; }
+    appendChild(n) { n.parentElement = this; this.children.push(n); return n; }
+    insertBefore(n, ref) {
+        if (!ref) return this.appendChild(n);
+        const i = this.children.indexOf(ref);
+        if (i < 0) return this.appendChild(n);
+        n.parentElement = this;
+        this.children.splice(i, 0, n);
+        return n;
+    }
+    remove() {
+        if (!this.parentElement) return;
+        const i = this.parentElement.children.indexOf(this);
+        if (i >= 0) this.parentElement.children.splice(i, 1);
+        this.parentElement = null;
+    }
+    get nextSibling() {
+        if (!this.parentElement) return null;
+        const i = this.parentElement.children.indexOf(this);
+        return i >= 0 && i + 1 < this.parentElement.children.length ? this.parentElement.children[i + 1] : null;
+    }
     addEventListener() {}
     querySelector() { return null; }
     querySelectorAll() { return []; }
 }
+const timelineRows = [];
+let rowHost = null;
 const pageDocument = {
     body: new El('body'),
     head: new El('head'),
     createElement: (t) => new El(t),
     querySelector: () => null,
-    querySelectorAll: () => [],
+    querySelectorAll: (selector) =>
+        selector === '[data-testid="focus-subagent-row"]' ? timelineRows.slice()
+            : selector === '.ccx-row-progress' && rowHost
+                ? rowHost.children.filter((c) => c.className === 'ccx-row-progress')
+                : [],
     addEventListener() {},
     removeEventListener() {},
     createTreeWalker: () => ({ nextNode: () => null }),
@@ -599,6 +632,99 @@ assert.equal(progressBar(null), null, 'a new root without a plan has no inherite
 semanticDelta({ changedRoot: { rootId: 'root-b', state: 'done', semantic: { done: 1, total: 3, note: 'Stopped early' } } });
 assert.equal(progressBar(null).props.value, 1, 'terminal state does not fabricate completion');
 assert.strictEqual(mapValue.get(native.taskId), native, 'invalidation preserves native entries');
+
+// --- 5. the conversation's own subagent rows ---------------------------------------------------
+//
+// The timeline rows the app draws under a running turn — "Description: activity · tokens · tools ·
+// time" — are the same launches the broker binds by tool_use id, so the stage a child reports sits
+// under its row too: count · stage · a full-width bar, the root panel's grid at row size. Only
+// broker-issued bindings select semantics, the bar is a sibling node the app's reconciliation never
+// touches, and a bar whose row went away is swept on the next pass.
+
+rowHost = new El('div');
+pageDocument.body.appendChild(rowHost);
+const timelineRow = (task, fiberProps) => {
+    const row = new El('div');
+    row.setAttribute('data-testid', 'focus-subagent-row');
+    row['__reactFiber$tm'] = { memoizedProps: fiberProps || { task }, return: null };
+    rowHost.appendChild(row);
+    timelineRows.push(row);
+    return row;
+};
+const rowBar = () => rowHost.children.find((c) => c.className === 'ccx-row-progress') || null;
+
+const tlTask = { taskId: 'task_tl', toolUseId: 'toolu_tl', description: 'Нативный суб-агент' };
+fromHost({ type: 'ccx:progressSnapshot', sessionId: semanticSession, brokerInstanceId: 'tl-broker', revision: 0,
+    broker: { nativeScopes: { toolu_tl: { scopeId: 'scope-tl', runId: 'run-tl' } },
+        semanticByScope: { 'scope-tl': { done: 1, total: 4, note: 'Reading' } } } });
+const tlRow = timelineRow(tlTask);
+fromHost({ type: 'ccx:agentRuns', runs: [liveRun, underNative] });
+const tlBar = rowBar();
+assert.ok(tlBar, 'a reporting subagent row gets a stage under it');
+assert.ok(rowHost.children.indexOf(tlRow) < rowHost.children.indexOf(tlBar), 'the stage sits below its row');
+assert.equal(tlBar.children[0].textContent, '1/4', 'the count leads the stage');
+assert.equal(tlBar.children[1].textContent, 'Reading', 'the note names the stage');
+assert.equal(tlBar.children[2].tagName, 'progress', 'a full-width bar closes the stage');
+assert.equal(Number(tlBar.children[2].max), 4);
+assert.equal(Number(tlBar.children[2].value), 1);
+
+// A rendered copy can lack the tool id; the live task map supplies it by taskId.
+session.subagentTasks.value = new Map([['task_tl', tlTask]]);
+const bareRow = timelineRow({ taskId: 'task_tl' });
+fromHost({ type: 'ccx:agentRuns', runs: [liveRun, underNative] });
+const bareBar = rowHost.children[rowHost.children.indexOf(bareRow) + 1];
+assert.ok(bareBar && bareBar.className === 'ccx-row-progress', 'a row without a tool id resolves its task by taskId');
+session.subagentTasks.value = new Map();
+
+// Broker deltas repaint the existing bar in place rather than re-creating it.
+fromHost({ type: 'ccx:progressDelta', sessionId: semanticSession, brokerInstanceId: 'tl-broker', revision: 1,
+    payload: { changedScopes: { 'scope-tl': { done: 2, total: 4, note: 'Reading' } } } });
+assert.strictEqual(rowBar(), tlBar, 'a delta keeps the bar node');
+assert.equal(tlBar.children[0].textContent, '2/4', 'the count follows the delta');
+assert.equal(Number(tlBar.children[2].value), 2, 'the bar follows the delta');
+
+// A bare count with no note and no plan explains nothing and is not drawn.
+fromHost({ type: 'ccx:progressDelta', sessionId: semanticSession, brokerInstanceId: 'tl-broker', revision: 2,
+    payload: { changedScopes: { 'scope-tl': { done: 1, total: 4 } } } });
+assert.strictEqual(rowBar(), null, 'unexplained progress draws nothing');
+assert.ok(!rowHost.children.includes(tlBar), 'the stale bar is removed');
+
+// The next plan stage explains the count when the note is missing.
+fromHost({ type: 'ccx:progressDelta', sessionId: semanticSession, brokerInstanceId: 'tl-broker', revision: 3,
+    payload: { changedScopes: { 'scope-tl': { done: 1, total: 4, plan: ['A', 'B', 'C', 'D'] } } } });
+assert.equal(rowBar().children[0].textContent, '1/4');
+assert.equal(rowBar().children[1].textContent, 'B', 'the plan stage stands in for the note');
+
+// A bar whose row went away — fold collapsed, session switched — does not linger.
+const orphanBar = rowBar();
+timelineRows.length = 0;
+fromHost({ type: 'ccx:agentRuns', runs: [liveRun, underNative] });
+assert.ok(!rowHost.children.includes(orphanBar), 'a bar without its row is swept');
+
+// A row with no task behind it is left exactly as the app drew it.
+const plainRow = timelineRow(null, { something: 1 });
+fromHost({ type: 'ccx:agentRuns', runs: [liveRun, underNative] });
+assert.strictEqual(rowBar(), null, 'a row with no task draws nothing');
+assert.ok(rowHost.children.includes(plainRow), 'the row itself is untouched');
+
+// A delegated run pairs through the map memo instead of a native scope: the call block names the
+// tool_use id, the manifest names the scope, and the memo carries both.
+const dlRun = { ...liveRun, session: 'd0d0d0d0-1111-2222-3333-444444444444', attemptId: 'att-dl',
+    scopeId: 'scope-dl', startedAt: now - 20000, state: 'running' };
+fromHost({ type: 'ccx:progressSnapshot', sessionId: semanticSession, brokerInstanceId: 'tl-broker', revision: 4,
+    broker: { nativeScopes: {}, semanticByScope: { 'scope-dl': { done: 2, total: 3, note: 'Delegate' } } } });
+fromHost({ type: 'ccx:agentRuns', runs: [dlRun, underNative] });
+assert.equal(entry('ccx:toolu_live').ccxScopeId, 'scope-dl', 'the scoped delegated run claimed the visible call');
+const dlRow = timelineRow({ taskId: 'task_dl', toolUseId: 'toolu_live' });
+fromHost({ type: 'ccx:agentRuns', runs: [dlRun, underNative] });
+const dlBar = rowHost.children[rowHost.children.indexOf(dlRow) + 1];
+assert.ok(dlBar && dlBar.className === 'ccx-row-progress', 'a delegated row takes its stage from the map memo pairing');
+assert.equal(dlBar.children[0].textContent, '2/3', 'the delegated count comes from its own scope');
+assert.equal(dlBar.children[1].textContent, 'Delegate', 'the delegated note names its stage');
+
+// The row stage ships its stylesheet with the rest of the progress styles.
+const styles = pageDocument.head.children.map((c) => c.textContent).join('\n');
+assert.match(styles, /\.ccx-row-progress\{/, 'the row stage has its stylesheet');
 
 // Read actual patch records, not a copied regex, and evaluate only the matched row functions.
 const recordStart = patcher.indexOf('    {\n        // Anchor the row');

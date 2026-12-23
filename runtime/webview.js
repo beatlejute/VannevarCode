@@ -1843,6 +1843,10 @@
         '.ccx-map-progress-count{min-width:5ch;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums}',
         '.ccx-map-progress-note{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35}',
         '.ccx-map-progress progress{grid-column:1/-1;display:block;width:100%;height:5px;margin:0;accent-color:var(--vscode-progressBar-background, var(--vscode-textLink-foreground))}',
+        '.ccx-row-progress{box-sizing:border-box;display:grid;grid-template-columns:5ch minmax(0,1fr);align-items:center;column-gap:8px;row-gap:3px;min-width:0;margin-left:24px;width:calc(100% - 24px);padding:2px 0 4px;font:11px var(--vscode-font-family)}',
+        '.ccx-row-progress-count{min-width:5ch;font-weight:600;white-space:nowrap;font-variant-numeric:tabular-nums;opacity:.85}',
+        '.ccx-row-progress-note{display:block;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;line-height:1.35;opacity:.7}',
+        '.ccx-row-progress progress{grid-column:1/-1;display:block;width:100%;height:4px;margin:0;accent-color:var(--vscode-progressBar-background, var(--vscode-textLink-foreground))}',
     ].join('');
     document.head.appendChild(rootProgressStyle);
 
@@ -2918,9 +2922,125 @@
         }, 1000);
     }
 
+    // The conversation's own subagent rows ("Description: activity · tokens · tools · time") are
+    // drawn by the app from the task feed, and they say what a row is doing but not how far along
+    // it is. The broker already ties a reporting child to its launch through the tool_use id, so
+    // the same trusted binding that fills the agent map puts a stage under the timeline row too:
+    // count · stage · a full-width bar, the root panel's grid at row size. The bar is a sibling
+    // node rather than a child, so the app's keyed reconciliation of the rows themselves never
+    // sees it, and this pass re-seats it after every commit anyway.
+    function timelineSemantic(task) {
+        if (progressDisabled || !task || typeof task.toolUseId !== 'string' || !task.toolUseId) return null;
+        var binding = nativeScopes[task.toolUseId];
+        if (binding && binding.scopeId) {
+            var native = scopeSemantic[binding.scopeId];
+            if (native) return native;
+        }
+        // A delegated run binds through its manifest, not a native scope: the map memo already
+        // paired the run_agent call's tool_use id with the run's scope, so reuse that pairing.
+        for (var key in mapMemo) {
+            var entry = mapMemo[key] && mapMemo[key].entry;
+            if (entry && entry.toolUseId === task.toolUseId && entry.ccxScopeId) {
+                var delegated = mapSemantic(entry);
+                if (delegated) return delegated;
+            }
+        }
+        return null;
+    }
+
+    // The row's fiber carries the task object, but a rendered copy can lack the tool id; the live
+    // task map holds the launch binding, so a matching taskId supplies it.
+    function timelineTaskOf(row) {
+        var key = fiberKeyOf(row);
+        var fiber = key ? row[key] : null;
+        for (var d = 0; fiber && d < 6; d++, fiber = fiber.return) {
+            var props = fiber.memoizedProps;
+            if (!props) continue;
+            var task = props.task && typeof props.task === 'object' ? props.task
+                : typeof props.taskId === 'string' && props.taskId ? props : null;
+            if (!task || typeof task.taskId !== 'string' || !task.taskId) continue;
+            if (typeof task.toolUseId === 'string' && task.toolUseId) return task;
+            var found = null;
+            var tasks = sessionField('subagentTasks');
+            try {
+                if (tasks && typeof tasks.forEach === 'function')
+                    tasks.forEach(function (t) { if (t && t.taskId === task.taskId && typeof t.toolUseId === 'string' && t.toolUseId) found = t; });
+            } catch (e) {}
+            return found || task;
+        }
+        return null;
+    }
+
+    function decorateTimelineRows() {
+        try {
+            if (typeof document.querySelectorAll !== 'function') return;
+            var rows = document.querySelectorAll('[data-testid="focus-subagent-row"]');
+            // The marker attribute is the stable anchor; the row's own class prefix covers a build
+            // that ships without test ids.
+            if (!rows || !rows.length) rows = document.querySelectorAll('[class*="subagentRow"]');
+            var keep = [];
+            for (var i = 0; i < rows.length; i++) {
+                var row = rows[i];
+                if (!row.parentElement) continue;
+                var semantic = timelineSemantic(timelineTaskOf(row));
+                var valid = semantic && Number.isInteger(semantic.done) && Number.isInteger(semantic.total)
+                    && semantic.total > 1 && semantic.done >= 0 && semantic.done <= semantic.total;
+                var note = '';
+                if (valid) {
+                    if (typeof semantic.note === 'string' && semantic.note) note = semantic.note;
+                    else if (Array.isArray(semantic.plan)) {
+                        var at = semantic.done < semantic.total ? semantic.done : semantic.total - 1;
+                        if (typeof semantic.plan[at] === 'string' && semantic.plan[at]) note = semantic.plan[at];
+                    }
+                }
+                var bar = row.nextSibling;
+                while (bar && !bar.getAttribute) bar = bar.nextSibling;
+                if (bar && bar.className !== 'ccx-row-progress') bar = null;
+                if (!valid || !note) {
+                    if (bar) bar.remove();
+                    continue;
+                }
+                var stamp = semantic.done + '|' + semantic.total + '|' + note;
+                if (!bar) {
+                    bar = document.createElement('div');
+                    bar.className = 'ccx-row-progress';
+                    if (typeof row.parentElement.insertBefore === 'function') row.parentElement.insertBefore(bar, row.nextSibling);
+                    else row.parentElement.appendChild(bar);
+                }
+                keep.push(bar);
+                if (bar.dataset.ccxStamp === stamp) continue;
+                bar.dataset.ccxStamp = stamp;
+                bar.textContent = '';
+                var count = document.createElement('span');
+                count.className = 'ccx-row-progress-count';
+                count.textContent = semantic.done + '/' + semantic.total;
+                bar.appendChild(count);
+                var noteEl = document.createElement('span');
+                noteEl.className = 'ccx-row-progress-note';
+                noteEl.textContent = note;
+                noteEl.setAttribute('title', note);
+                bar.appendChild(noteEl);
+                var fill = document.createElement('progress');
+                fill.max = semantic.total;
+                fill.value = semantic.done;
+                fill.setAttribute('aria-label', 'Task progress');
+                bar.appendChild(fill);
+            }
+            // A stage whose row went away — session switched, fold collapsed — must not linger. A bar
+            // is kept only when this pass saw its row; anything else is an orphan.
+            var stale = document.querySelectorAll('.ccx-row-progress');
+            for (var s = 0; s < stale.length; s++) {
+                if (keep.indexOf(stale[s]) < 0) stale[s].remove();
+            }
+        } catch (e) {
+            /* rows without our stage are the stock rows, not a broken transcript */
+        }
+    }
+
     function decorateAgentFrames() {
         // Every moment a frame can change is a moment the agent map can, so the two ride the same passes.
         syncAgentMap();
+        decorateTimelineRows();
         try {
             if (!toolBlockIndex || toolBlockIndexSession !== sessionObj) {
                 resetToolBlockCaches();
