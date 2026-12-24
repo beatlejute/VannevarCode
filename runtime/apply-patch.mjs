@@ -402,9 +402,12 @@ const PATCHES = [
         // A literal until 2.1.284, which put a stock entry of its own into the list ("ultracode", after
         // "effort-level"). So the list is matched by the three ids the page's entries are placed against,
         // and whatever stock ids sit between them are carried over in the order the release gave them.
+        // The list also carries spread elements (feature-flag insertions, currently empty array
+        // literals); they are matched like the ids and re-emitted verbatim, so a flagged entry appears
+        // in the rank order exactly where the stock list placed it.
         id: 'PATCH-WEBVIEW-ACTION-ORDER',
         file: 'webview/index.js',
-        find: /\["model",((?:"[\w-]+",)*)"toggle-thinking",((?:"[\w-]+",)*)"account-usage"\]/,
+        find: /\["model",((?:(?:"[\w-]+",|\.\.\.(?:\[[^\]]*\]|[\w$]+),)*)*)"toggle-thinking",((?:(?:"[\w-]+",|\.\.\.(?:\[[^\]]*\]|[\w$]+),)*)*)"account-usage"\]/,
         replace: (_found, beforeThinking, beforeAccount) =>
             `["ccx-environment","ccx-cli","ccx-provider","model",${beforeThinking}"toggle-thinking","ccx-autocompact","ccx-full-history",` +
             `${beforeAccount}"ccx-health","account-usage"]/*__ccx*/`,

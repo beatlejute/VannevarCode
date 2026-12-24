@@ -319,7 +319,7 @@ as it was, working and unpatched, and the notification offers *Check for Updates
 an ordinary extension update.
 
 The version number is the Claude Code release the signatures were verified against, so an install that
-says 2.1.347 was checked against Claude Code 2.1.347. The number moves only when Claude Code moves: a
+says 2.1.358 was checked against Claude Code 2.1.358. The number moves only when Claude Code moves: a
 fix made between two builds gets no number of its own and waits for the next build, so anyone who
 already has the current version keeps it until then. One release usually fits several builds, and
 `verifiedAgainst` in the manifest carries the whole list.

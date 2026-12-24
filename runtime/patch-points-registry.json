@@ -725,7 +725,7 @@
             "2.1.312"
           ],
           "justification": "Required for Vannevar menu entry ordering",
-          "anchorPattern": "\\[\"model\",((?:\"[\\w-]+\",)*)\"toggle-thinking\",((?:\"[\\w-]+\",)*)\"account-usage\"\\]"
+          "anchorPattern": "\\[\"model\",((?:(?:\"[\\w-]+\",|\\.\\.\\.(?:\\[[^\\]]*\\]|[\\w$]+),)*)*)\"toggle-thinking\",((?:(?:\"[\\w-]+\",|\\.\\.\\.(?:\\[[^\\]]*\\]|[\\w$]+),)*)*)\"account-usage\"\\]"
         }
       ]
     },
