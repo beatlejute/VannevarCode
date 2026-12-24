@@ -86,6 +86,7 @@ function installPiBridge(opts, setup) {
             provider: setup.provider || '',
             thinking: setup.thinking || '',
             permissionMode,
+            progress: setup.progress === true,
             mcpServers,
             gateSource: path.join(setup.runtimeDir || __dirname, 'unified', 'adapters', 'pi-ext', 'gate.js'),
             transcript: true,

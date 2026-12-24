@@ -12,6 +12,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRequire } from 'node:module';
+const requireFromBridge = createRequire(import.meta.url);
+let withReportingBrief = (text) => text;
+try { ({ withReportingBrief } = requireFromBridge('./progress-reporting.js')); } catch {}
 
 const CONFIG = JSON.parse(Buffer.from(process.env.PI_BRIDGE_CONFIG || '', 'base64').toString('utf8'));
 delete process.env.PI_BRIDGE_CONFIG;
@@ -803,6 +807,7 @@ function sendPrompt(prompt) {
         // This applies on a resumed launch and equally when switching CLI without a resume flag.
         const history = prompt.history ?? '';
         if (history) text = `Conversation so far (from saved history):\n\n${history}\n\nNew user message:\n${text}`;
+        if (CONFIG.progress) text = withReportingBrief(text);
     }
     busy = true;
     turnText = '';

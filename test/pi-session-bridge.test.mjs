@@ -97,6 +97,7 @@ const config = {
     model: 'fake-model',
     provider: 'fake',
     permissionMode: 'default',
+    progress: true,
     mcpServers: {},
     gateSource: path.join(root, 'runtime', 'unified', 'adapters', 'pi-ext', 'gate.js'),
     transcript: true,
@@ -184,6 +185,7 @@ assert.ok(a1);
 const r1 = await waitFor(m => m.type === 'result' && m.num_turns === 1);
 assert.equal(r1.is_error, false);
 assert.match(r1.result, /echo:hello/);
+assert.match(r1.result, /\[Task stage reporting\]/, 'the first Pi prompt receives the progress reporting brief');
 
 // Permission: bridge forwards can_use_tool to the editor and maps the answer back
 messages.length = 0;

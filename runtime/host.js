@@ -2394,11 +2394,13 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
                 if (sbxLaunch.piAvailable !== true) throw Error('Pi CLI is unavailable in this sandbox.');
                 if (launch) launch.piBridgePending = true;
                 const sbxFile = sbxBackend()?.resolveSbx();
-                require('./pi-bridge-host.cjs').installPiBridge(opts, {
+                const piSetup = {
                     mode: 'sandbox', selection: sbxLaunch, provider: profile.slice(3), model: route.model,
                     runtimeDir: DIR, sessionId: launch?.sessionId, sbxFile,
                     onSpawn: (child) => attachBridgeEvents(launch, child),
-                });
+                };
+                if (launch) launch.piBridgeSetup = piSetup;
+                require('./pi-bridge-host.cjs').installPiBridge(opts, piSetup);
                 dlog('pi bridge installed', { mode: 'sandbox', name: sbxLaunch.name, provider: profile.slice(3), model: route.model });
             } else {
                 // The profile lives inside the sandbox when it runs there: forward only that profile's
@@ -2424,11 +2426,13 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     } else if (pi && opts && typeof opts === 'object') {
         try {
             if (launch) launch.piBridgePending = true;
-            require('./pi-bridge-host.cjs').installPiBridge(opts, {
+            const piSetup = {
                 mode: 'host', provider: profile.slice(3), model: route.model, runtimeDir: DIR,
                 sessionId: launch?.sessionId, cwd: opts.cwd || (vscode.workspace.workspaceFolders || [])[0]?.uri?.fsPath,
                 onSpawn: (child) => attachBridgeEvents(launch, child),
-            });
+            };
+            if (launch) launch.piBridgeSetup = piSetup;
+            require('./pi-bridge-host.cjs').installPiBridge(opts, piSetup);
             dlog('pi bridge installed', { mode: 'host', provider: profile.slice(3), model: route.model });
         } catch (e) {
             dlog('pi bridge refused', { error: e.message });
@@ -2584,6 +2588,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
                 if (progressEnv[k]) serverEnv[k]=progressEnv[k];
             opts.mcpServers ||= {};
             opts.mcpServers.vannevar={type:'stdio',command:process.execPath,args:[server],env:serverEnv};
+            if (pi && launch?.piBridgeSetup) launch.piBridgeSetup.progress = Boolean(progressEnv.VANNEVAR_PROGRESS_CAP);
         }
         if (pi) progressEnv.ENABLE_TOOL_SEARCH ??= 'false';
     }
