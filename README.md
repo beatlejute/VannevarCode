@@ -32,6 +32,24 @@ another on DeepSeek, a third on your ChatGPT subscription.
 
 *A task delegated to another provider through the bundled MCP server: the frame under the call names the profile and model, and counts time and tool calls while the subagent is still working.*
 
+| | |
+|---|---|
+| ![Switch model… — the profile's catalog with real model names](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/8.jpg) | ![Switch CLI… — Claude Code or Pi for this chat](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/9.jpg) |
+| *"Switch CLI…": the engine for this chat — Claude Code or Pi. The dot marks the active CLI, the star the default for new chats; each row names its current choice (here the active opencode profile, and the saved Pi provider `zai`)* |
+
+![Environment… — the host and Docker Sandboxes](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/10.jpg)
+
+*"Environment…": the host and every Docker Sandbox whose mounts hold this project's folder; the guest path on each row is the mount the extension verified, and the filled dot is the tab's current environment.*
+
+| | |
+|---|---|
+| ![Task progress above the composer when a task is running](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/11.jpg) | ![Channels… — the window-owned Telegram plugin](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/12.jpg) |
+| *Task progress over the composer while a task runs: its reported title, the current activity and model, the stage count with its note, and the bar — shown only while the task is running* | *"Channels…": each plugin the window owns — here Telegram, turned **on** with a green dot while it polls; the gear picks the tab the conversation is addressed to* |
+
+![A tool-permission question mirrored into Telegram — Allow or Deny](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/13.jpg)
+
+*"Permission: Write": a tool-permission question held by the IDE dialog is mirrored into the channel as a card naming the tool, with Allow / Deny buttons; whichever answer arrives first — the dialog or the channel — wins.*
+
 ## What you get
 
 - **"Switch provider…"** — the first entry in the *Model* section of the command menu, showing the
@@ -57,6 +75,14 @@ another on DeepSeek, a third on your ChatGPT subscription.
 - **"Provider status…"** — one row per profile with the verdict of the last call actually made to it:
   answered, refused (with the provider's own words), never replied, never asked. Nothing is probed to
   draw it.
+- **"Switch CLI…"** — pick Claude Code or Pi for a chat; a Pi chat routes through the installed Pi
+  CLI with its own providers and credentials. See
+  [Choosing a CLI in Claude Code](#choosing-a-cli-in-claude-code).
+- **"Environment…"** — run a tab inside a Docker Sandbox instead of the host; profiles, defaults,
+  pins and catalogs are kept per environment. See
+  [Docker Sandbox environments](#docker-sandbox-environments).
+- **Task progress** — reported stages above the composer, in agent cards, in the tab icon and under
+  a subagent's row in the timeline. See [Unified Task Progress](#unified-task-progress).
 - **Delegating a task to another provider** through a bundled MCP server, with a live frame under the
   subagent showing what it is doing while it does it, and a row of its own in Claude Code's agent map —
   with its transcript and a working *Stop agent*.
@@ -212,6 +238,13 @@ A profile is a JSON file in `~/.claude/profiles/`; its name is what the picker s
 A profile with an empty `env` means the Anthropic subscription. `~/.claude/settings.json` is **never
 modified**. **Vannevar: Open profiles folder** opens the directory.
 
+**+ Add provider** in *Provider status…* creates one from a template without leaving the editor: pick
+the provider type (OpenAI, Gemini, Codex / ChatGPT, OpenAI Responses, OpenRouter, Groq, Together,
+Ollama, or an Anthropic-compatible Base URL), name the file, and the extension writes it into the
+environment the tab runs in — `~/.claude/profiles/` on the host, or the guest's own profiles folder
+through `sbx exec` inside a sandbox — then opens it for editing. A template only fills the fields:
+nothing contacts the provider, and token values stay placeholders until you replace them.
+
 The ★ beside a name in the picker sets the **default provider**: the profile a new tab runs on when
 nothing else — a per-tab pick or a session's own binding — has said otherwise. Click it again to clear,
 which puts new tabs back on `settings.json` / the subscription. The default lives in
@@ -289,36 +322,7 @@ The version number is the Claude Code release the signatures were verified again
 says 2.1.347 was checked against Claude Code 2.1.347. The number moves only when Claude Code moves: a
 fix made between two builds gets no number of its own and waits for the next build, so anyone who
 already has the current version keeps it until then. One release usually fits several builds, and
-`verifiedAgainst` in the manifest carries the whole list:
-
-| Vannevar Code | Fits Claude Code |
-|---|---|
-| 2.1.347 | 2.1.347, 2.1.345, 2.1.333, 2.1.332, 2.1.330, 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.345 | 2.1.345, 2.1.333, 2.1.332, 2.1.330, 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.333 | 2.1.333, 2.1.332, 2.1.330, 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.332 | 2.1.332, 2.1.330, 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.330 | 2.1.330, 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.322 | 2.1.322, 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.319 | 2.1.319, 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.316 | 2.1.316, 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.314 | 2.1.314, 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.312 | 2.1.312, 2.1.296, 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.294 | 2.1.294, 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.293 | 2.1.293, 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.292 | 2.1.292, 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.291 | 2.1.291, 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.289 | 2.1.289, 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.288 | 2.1.288, 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.287 | 2.1.287, 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.286 | 2.1.286, 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.285 | 2.1.285, 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.284 | 2.1.284, 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.283 | 2.1.283, 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.282 | 2.1.282, 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.281 | 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.280 | 2.1.280, 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.278 | 2.1.278, 2.1.276, 2.1.274 |
-| 2.1.276 | 2.1.276, 2.1.274 |
+`verifiedAgainst` in the manifest carries the whole list.
 
 ## Commands and settings
 
@@ -415,6 +419,8 @@ to say what this works with.
 
 Task progress appears above the composer, in agent cards, and as a small bar inside the tab icon. Counters reflect reported stages, not elapsed time or token usage. Root, native, and delegated agents keep separate progress ownership; a completed run does not fabricate a final stage report.
 
+A subagent's own row in the conversation timeline carries the same report: the count, the current stage and a full-width bar, painted in place under the row while that child is working. The bar follows the trusted broker binding to the child's launch, so a row whose report has no stages — a resumed session, or a run that only produces runtime activity — is left as the app drew it.
+
 Progress and native-agent reporting are enabled by default. Disable tracking with `vannevar.progress.enabled` or `VANNEVAR_DISABLE_PROGRESS=1`; native reporting can be disabled separately with `vannevar.progress.nativeSemantic`. Native semantic reporting is unavailable for resumed launches; runtime activity remains available. A short reported task title is shown when supplied, otherwise the panel uses a neutral label.
 
 The channel commands `/session`, `/tabs`, and `/agents` expose the selected session's progress and agent activity. Disabling progress restores their ordinary behavior. Installation synchronizes the bundled runtime and applies the patch; reload the editor window after an update to load the new UI and launch hooks.
@@ -427,6 +433,58 @@ sits above **Switch provider…** in the Model section. Claude uses the profiles
 same chat's model requests through a local Anthropic-compatible proxy that invokes Pi CLI with its own
 configuration and authentication. The binding is stored per session and survives Reload.
 
-The CLI star selects the engine for new chats. Provider and model stars select defaults within an
-engine. Selecting a row changes the current chat only. See the [chat guide](docs/unified-guide.md)
-for switching, recovery and limits.
+The picker lists two rows — **Claude Code CLI** and **Pi CLI** — each naming its current choice: the
+active Claude profile (or the Claude default, or `subscription`), and the Pi provider and model (or
+the saved Pi default, or `choose model`). The dot marks the active CLI; the CLI star selects the
+engine for new chats. Provider and model stars select defaults within an engine. Selecting a row
+changes the current chat only. A Pi row with no saved Pi choice opens the Pi provider and model
+picker instead of switching.
+
+Pi is optional. Without a discoverable Pi executable the CLI switch and Pi-only tabs do not appear,
+and Claude Code remains the only engine; a chat or default that was saved as Pi keeps its route and is
+reported blocked until Pi is installed or the chat is switched explicitly — it is never rerouted to
+Claude. Pi must be installed on the machine that runs the extension host; set `VANNEVAR_PI_BIN` (an
+absolute executable or JavaScript entry point) and `VANNEVAR_NODE_BIN` to override discovery, then
+reload the window. `pi --list-models` shows the catalog the picker uses. In a Pi chat, the effort
+control offers the levels Pi reports for the selected model, and the Plugins, Hooks and MCP servers
+dialogs show a Claude and a Pi tab — the Pi tab reads Pi's own settings and never changes the chat's
+CLI. A resumed Pi chat keeps its provider and model. See the
+[chat guide](docs/unified-guide.md) for switching, defaults, effort, slash commands, extensions and
+limits.
+
+## Docker Sandbox environments
+
+A chat can run inside a Docker Sandbox instead of the host. The extension does not create sandboxes:
+it discovers the local `sbx` executable (on `PATH`, in Docker Sandboxes' own install directory, or in
+common user and Homebrew install directories), lists the sandboxes that exist, and for each one
+checks whether the project's folder is actually mounted into it. Only a verified mount is offered —
+a same-named clone or a different source folder does not count.
+
+Opt in per window: in Claude Code's native *Sandbox* dialog tick **Enable sbx environments**. The
+preference is one checkbox for the window, stored in `~/.claude/vannevar/sbx.json`, and it only
+exposes the environment list. While it is off — or `sbx` is not installed — the menu shows no
+Environment entry. Once it is on, **Environment…** heads the Model section above **Switch CLI…** and
+**Switch provider…**, and its badge names the choice (`Host` until one is picked).
+
+Each tab picks its own environment, and the pick is remembered per session in
+`~/.claude/vannevar/sbx-bindings.json`, so a resumed conversation returns to the sandbox it ran in.
+The picker lists *Host* first, then the sandboxes; a row whose project mount could not be verified is
+shown disabled with the reason. Sandboxes are listed only in a trusted, single-folder workspace, and
+selecting one probes it for Claude Code and Pi. A sandbox with neither is refused with a notice and
+the host selection is kept. Host always has Claude Code, and Pi when Pi is installed.
+
+Everything a provider route depends on is keyed by environment: profiles, provider and model
+defaults, pins, per-session bindings and model catalogs are separate for the host and for each
+sandbox. Inside a sandbox, profiles come from its own `~/.claude/profiles/` (read into a per-sandbox
+cache; nothing is copied from the host) and Pi's catalog from its own `pi --list-models`. A profile
+created there with **+ Add provider** is written into the guest's profiles folder. A chat bound to a
+sandbox may expose Claude Code's bypass-permissions mode even when the host leaves it off — the guest
+filesystem and network boundary contains it — and leaving the sandbox restores the host's setting.
+
+Delegated agents can target a sandbox too: the bundled MCP server adds `list_environments`, and
+`run_agent` accepts an `environment` name, defaulting to the caller's. A sandbox parent may only
+delegate into sandboxes, never to the host. Guest runs use the guest's own credentials and the
+verified project mount, cannot reach host profiles, files or session state, have no semantic
+progress, nested MCP or resume, and are bounded by a timeout; *Stop* closes the sandbox transport
+while the guest command remains deadline-bounded. Unavailable sandboxes are listed but cannot be
+selected.
