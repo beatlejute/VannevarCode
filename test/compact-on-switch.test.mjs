@@ -268,6 +268,20 @@ session2.lastServedModel.value = 'gpt-6.1-sol';
 byChannel({ type: 'io_message', channelId: 'ch1', message: { type: 'assistant' } });
 assert.equal(session2.lastServedModel.value, 'gpt-6.1-sol', 'the new backend answer must end the hold on the replaced session');
 
+// 9b. When the native session exposes restartClaude, use its teardown/relaunch path instead of the
+//     fallback close_channel protocol; that path owns permission mode and session lifecycle.
+reset();
+let nativeRestarts = 0;
+session2.messages.value = [{ type: 'user', uuid: 'u1' }, { type: 'assistant', uuid: 'a1' }, { type: 'user', uuid: 'u2' }];
+session2.restartClaude = () => { nativeRestarts += 1; return Promise.resolve(); };
+fromHost({ type: 'ccx:applied', name: 'opencode', sessionId: 'sess-1' });
+const nativeBar = offerBar();
+if (nativeBar) nativeBar.children.find((c) => c.tagName === 'button' && /as is/.test(c.textContent)).onclick();
+else fireTimers((t) => t.ms === 20000);
+assert.equal(nativeRestarts, 1, 'native restartClaude must own the provider switch');
+assert.equal(posted.filter((m) => m.type === 'close_channel').length, 0, 'fallback close_channel must not run when native restart handles the switch');
+delete session2.restartClaude;
+
 // 10. The wiring itself: the patcher must hand the session to onRegistry, and the page must take it
 //    from there rather than from the context object. Read off the sources, because a mismatch between
 //    the two is exactly the failure this file exists to catch and it is invisible at runtime — the

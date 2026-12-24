@@ -5,7 +5,10 @@ import {readFileSync} from 'node:fs';
 export default function guard(pi) {
     const input = JSON.parse(readFileSync(process.env.VANNEVAR_TOOL_FILE, 'utf8'));
     const tools = Array.isArray(input) ? input : input.tools;
-    if (input.history) pi.on('context',event=>({messages:[
+    if (Array.isArray(input.messages) && input.messages.length) pi.on('context',event=>({
+        messages:[...input.messages,...event.messages],
+    }));
+    else if (input.history) pi.on('context',event=>({messages:[
         {role:'user',content:[{type:'text',text:input.history}],timestamp:Date.now()},...event.messages,
     ]}));
     // Earlier Pi hooks can deny a call. Only calls reaching this final gate may leave Pi.

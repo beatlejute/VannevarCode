@@ -18,6 +18,8 @@ const BINDINGS_FILE = path.join(DIR, 'bindings.json');
 const DEFAULT_PROFILE_FILE = path.join(DIR, 'default-profile.json');
 const PI_BINDINGS_FILE = path.join(DIR, 'pi-bindings.json');
 const DEFAULT_CLI_FILE = path.join(DIR, 'default-cli.json');
+const SBX_SETTINGS_FILE = path.join(DIR, 'sbx.json');
+const SBX_BINDINGS_FILE = path.join(DIR, 'sbx-bindings.json');
 const PI_PROXY_SCRIPT = path.join(DIR, 'proxy', 'pi-server.mjs');
 
 const PI_HEALTH_FILE = path.join(DIR, 'pi-health.json');
@@ -38,15 +40,26 @@ let modelPreferenceStore;
 function preferenceStore() {
     return modelPreferenceStore ||= require('./model-preferences.js').createModelPreferences(MODEL_PREFERENCES_FILE);
 }
+// Every preference belongs to the environment it was made in: host defaults and pins stay separate
+// from each sandbox's. Host keys keep their legacy names so existing files keep working; other
+// environments are namespaced with an `@env:<name>:` prefix.
+const HOST_ENV = 'host';
+function envPrefKey(env, key) {
+    return !env || env === HOST_ENV ? key : '@env:' + env + ':' + key;
+}
 const modelPreferences = {
-    get(profile) {
-        return fs.existsSync(MODEL_PREFERENCES_FILE) ? preferenceStore().get(profile) : { pinned: [], defaultModel: null };
+    get(profile, env = HOST_ENV) {
+        return fs.existsSync(MODEL_PREFERENCES_FILE)
+            ? preferenceStore().get(envPrefKey(env, profile)) : { pinned: [], defaultModel: null };
     },
-    update(profile, action, id) { return preferenceStore().update(profile, action, id); },
-    getSession(sessionId, profile) {
-        return fs.existsSync(MODEL_PREFERENCES_FILE) ? preferenceStore().getSession(sessionId, profile) : null;
+    update(profile, action, id, env = HOST_ENV) { return preferenceStore().update(envPrefKey(env, profile), action, id); },
+    getSession(sessionId, profile, env = HOST_ENV) {
+        return fs.existsSync(MODEL_PREFERENCES_FILE)
+            ? preferenceStore().getSession(envPrefKey(env, sessionId), envPrefKey(env, profile)) : null;
     },
-    setSession(sessionId, profile, model) { return preferenceStore().setSession(sessionId, profile, model); },
+    setSession(sessionId, profile, model, env = HOST_ENV) {
+        return preferenceStore().setSession(envPrefKey(env, sessionId), envPrefKey(env, profile), model);
+    },
 };
 const modelCatalogCache = new Map();
 
@@ -632,18 +645,24 @@ function writeJson(file, data) {
     }
 }
 
+// Claude (the direct Anthropic subscription) is built in: it needs no profile file and its
+// environment is whatever the CLI itself would inherit from settings.json. A leftover claude.json
+// on disk is ignored rather than treated as a user profile.
+const BUILTIN_PROFILE = 'claude';
 function listProfiles() {
+    let files = [];
     try {
-        return fs
+        files = fs
             .readdirSync(PROFILES_DIR)
             .filter((f) => f.endsWith('.json'))
-            .map((f) => f.replace(/\.json$/, ''));
-    } catch {
-        return [];
-    }
+            .map((f) => f.replace(/\.json$/, ''))
+            .filter((name) => name !== BUILTIN_PROFILE);
+    } catch {}
+    return [BUILTIN_PROFILE, ...files];
 }
 
 function profileEnv(name) {
+    if (name === BUILTIN_PROFILE) return {};
     const p = readJson(path.join(PROFILES_DIR, name + '.json'));
     return p && typeof p.env === 'object' && p.env ? p.env : {};
 }
@@ -672,20 +691,45 @@ function saveBindings(bindings) {
     writeJson(BINDINGS_FILE, bindings);
 }
 
-function getBinding(sessionId) {
+// Bindings are stored per environment: one conversation keeps a separate provider choice for the
+// host and for every sandbox. Older files hold a bare profile string, which is the host binding.
+function bindingRawFor(sessionId, env) {
+    if (!sessionId) return { has:false, value:undefined };
+    const raw = loadBindings()[sessionId];
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        return Object.hasOwn(raw, env) ? { has:true, value:raw[env] } : { has:false, value:undefined };
+    }
+    if (raw !== undefined && env === HOST_ENV) return { has:true, value:raw };
+    return { has:false, value:undefined };
+}
+function getBinding(sessionId, env = HOST_ENV) {
     if (!sessionId) return null;
-    const bindings = loadBindings();
-    const v = bindings[sessionId];
-    if (Object.hasOwn(bindings, sessionId)) return isPi(v) || listProfiles().includes(v) ? v : null;
-    const old = legacyPi(sessionId);
-    return old ? 'pi:' + old.provider : null;
+    const raw = bindingRawFor(sessionId, env);
+    if (raw.has) return raw.value === null || isPi(raw.value) || profileNamesForEnv(env).includes(raw.value) ? raw.value : null;
+    if (env === HOST_ENV) {
+        const old = legacyPi(sessionId);
+        return old ? 'pi:' + old.provider : null;
+    }
+    return null;
 }
 
-function setBinding(sessionId, name) {
+function setBinding(sessionId, name, env = HOST_ENV) {
     if (!sessionId) return;
     const bindings = loadBindings();
-    if (name === null && !legacyPi(sessionId) && !defaultPiSelection()) delete bindings[sessionId];
-    else if (name === null || isPi(name) || listProfiles().includes(name)) bindings[sessionId] = name;
+    const raw = bindings[sessionId];
+    let map;
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) map = { ...raw };
+    else if (raw !== undefined) map = { [HOST_ENV]: raw };
+    else map = {};
+    const legacy = env === HOST_ENV && legacyPi(sessionId);
+    if (name === null && !legacy && !defaultPiSelection(env)) delete map[env];
+    else if (name === null || isPi(name) || profileNamesForEnv(env).includes(name)) map[env] = name;
+    const keys = Object.keys(map);
+    // Keep the historical flat shape whenever only the host is present, so older files and
+    // readers stay identical; the per-environment map appears only once a sandbox is involved.
+    if (!keys.length) delete bindings[sessionId];
+    else if (keys.length === 1 && keys[0] === HOST_ENV) bindings[sessionId] = map[HOST_ENV];
+    else bindings[sessionId] = map;
     saveBindings(bindings);
 }
 
@@ -697,52 +741,86 @@ function legacyPi(id) {
     const old = id && readJson(PI_BINDINGS_FILE)?.[id];
     return validModelId(old?.provider) && validModelId(old?.model) ? old : null;
 }
-function historyBindings() {
+function historyBindings(env = HOST_ENV) {
     const bindings = loadBindings();
-    for (const [id, old] of Object.entries(readJson(PI_BINDINGS_FILE) || {})) {
-        if (!Object.hasOwn(bindings,id) && validModelId(old?.provider) && validModelId(old?.model)) bindings[id] = 'pi:' + old.provider;
+    const out = {};
+    for (const [id, raw] of Object.entries(bindings)) {
+        let has = false, value;
+        if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+            has = Object.hasOwn(raw, env);
+            value = raw[env];
+        } else if (env === HOST_ENV) { has = true; value = raw; }
+        if (has && (value === null || isPi(value) || profileNamesForEnv(env).includes(value))) out[id] = value;
     }
-    return bindings;
+    if (env === HOST_ENV) {
+        for (const [id, old] of Object.entries(readJson(PI_BINDINGS_FILE) || {})) {
+            if (!Object.hasOwn(out, id) && validModelId(old?.provider) && validModelId(old?.model)) out[id] = 'pi:' + old.provider;
+        }
+    }
+    return out;
 }
-function loadDefaultCli() {
+function readDefaultCliEntries() {
     const raw = readJson(DEFAULT_CLI_FILE);
-    if (!raw || typeof raw.provider !== 'string' || !raw.provider || !validModelId(raw.model)) return {cli:'claude'};
-    return {cli:raw.cli === 'pi' ? 'pi' : 'claude', provider:raw.provider,
-        model:modelPreferences.get('pi:' + raw.provider).defaultModel || raw.model};
+    if (raw && raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) return { entries:{ ...raw.env }, legacy:false };
+    if (raw && typeof raw === 'object') return { entries:{ [HOST_ENV]:raw }, legacy:true };
+    return { entries:{}, legacy:false };
 }
-function saveDefaultCli(change) {
-    const next = {...loadDefaultCli(), ...change};
+function loadDefaultCli(env = HOST_ENV) {
+    const entry = readDefaultCliEntries().entries[env];
+    if (!entry) return env === HOST_ENV ? { cli:'claude' } : null;
+    if (entry.cli === 'pi' && typeof entry.provider === 'string' && entry.provider && validModelId(entry.model)) {
+        return { cli:'pi', provider:entry.provider,
+            model:modelPreferences.get('pi:' + entry.provider, env).defaultModel || entry.model };
+    }
+    if (typeof entry.provider === 'string' && entry.provider && validModelId(entry.model)) {
+        return { cli:'claude', provider:entry.provider, model:entry.model };
+    }
+    return entry.cli === 'pi' ? (env === HOST_ENV ? { cli:'claude' } : null) : { cli:'claude' };
+}
+function saveDefaultCli(change, env = HOST_ENV) {
+    const { entries } = readDefaultCliEntries();
+    const next = { ...(loadDefaultCli(env) || { cli:'claude' }), ...change };
     if (next.cli === 'pi' && (!next.provider || !validModelId(next.model))) throw new Error('Choose a Pi provider and model first.');
+    entries[env] = next;
+    const keys = Object.keys(entries);
+    const payload = keys.length === 1 && keys[0] === HOST_ENV ? entries[HOST_ENV] : { version:2, env:entries };
     const tmp = DEFAULT_CLI_FILE + '.' + crypto.randomUUID() + '.tmp';
     try {
         fs.mkdirSync(DIR, {recursive:true});
-        fs.writeFileSync(tmp, JSON.stringify(next, null, 2) + '\n', {mode:0o600});
+        fs.writeFileSync(tmp, JSON.stringify(payload, null, 2) + '\n', {mode:0o600});
         fs.renameSync(tmp, DEFAULT_CLI_FILE);
     } finally { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); }
 }
 function bindTab(webview, id) {
     if (!id || !S.profileByWebview.has(webview)) return;
+    const env = envNameFor(id, webview);
     const profile = S.profileByWebview.get(webview);
     const model = webview.__ccxSessionModel;
-    if (model && modelPreferences.getSession(id, profile) !== model) modelPreferences.setSession(id, profile, model);
-    if (loadBindings()[id] !== profile && (profile || getBinding(id) || defaultPiSelection())) setBinding(id, profile);
+    if (model && modelPreferences.getSession(id, profile, env) !== model) {
+        modelPreferences.setSession(id, profile, model, env);
+    }
+    if (getBinding(id, env) !== profile && (profile || bindingRawFor(id, env).has || defaultPiSelection(env))) {
+        setBinding(id, profile, env);
+    }
 }
-function defaultPiSelection() {
-    const value = loadDefaultCli();
-    return value.cli === 'pi' ? value : null;
+function defaultPiSelection(env = HOST_ENV) {
+    const value = loadDefaultCli(env);
+    return value && value.cli === 'pi' ? value : null;
 }
 function routeFor(id, tab) {
+    const env = envNameFor(id, tab);
     const bound = tab && S.profileByWebview.has(tab);
-    const fallback = loadDefaultCli();
-    const saved = !bound && id ? getBinding(id) : undefined;
-    const profile = bound ? S.profileByWebview.get(tab) : saved === null && id && loadBindings()[id] === null
-        ? null : saved || (fallback.cli === 'pi' ? 'pi:' + fallback.provider : loadDefaultProfile());
+    const fallback = loadDefaultCli(env) || { cli:'claude' };
+    const saved = !bound && id ? getBinding(id, env) : undefined;
+    const raw = bindingRawFor(id, env);
+    const profile = bound ? S.profileByWebview.get(tab) : saved === null && id && raw.has && raw.value === null
+        ? null : saved || (fallback.cli === 'pi' ? 'pi:' + fallback.provider : loadDefaultProfile(env));
     if (!isPi(profile)) return {profile};
     const provider = profile.slice(3);
     const old = legacyPi(id);
-    const model = (bound && tab.__ccxSessionModel) || (id && modelPreferences.getSession(id,profile))
-        || (old?.provider === provider && !Object.hasOwn(loadBindings(),id) && old.model)
-        || modelPreferences.get(profile).defaultModel || (fallback.provider === provider && fallback.model);
+    const model = (bound && tab.__ccxSessionModel) || (id && modelPreferences.getSession(id, profile, env))
+        || (old?.provider === provider && env === HOST_ENV && !bindingRawFor(id, env).has && old.model)
+        || modelPreferences.get(profile, env).defaultModel || (fallback.provider === provider && fallback.model);
     return {profile,model};
 }
 let piCatalogCache = null;
@@ -754,6 +832,277 @@ function piCatalog() {
     if (piCatalogCache) return piCatalogCache;
     try { piCatalogCache = require('./pi-cli.cjs').listPiModels(); } catch { piCatalogCache = []; }
     return piCatalogCache;
+}
+
+// --- Docker Sandboxes (sbx) -----------------------------------------------------------------------
+//
+// One preference for the window, one selection per tab: the checkbox in the Sandbox dialog only
+// exposes the environment list, and picking an environment routes that tab into the sandbox. The
+// per-session record on disk survives a window reload the same way a provider binding does, so a
+// resumed conversation returns to the environment it ran in.
+let sbxExecutable, sbxProbed;
+const sbxBackend = () => {
+    try {
+        const mod = require('./sbx.cjs');
+        return {
+            // Resolved once per module load: the lookup walks PATH and the install roots, and
+            // stateFor asks on every state push.
+            resolveSbx: () => {
+                if (!sbxProbed) { sbxExecutable = mod.resolveSbx(); sbxProbed = true; }
+                return sbxExecutable;
+            },
+            listEnvironments: mod.listEnvironments,
+            probeEnvironment: mod.probeEnvironment,
+        };
+    } catch { return null; }
+};
+// The folder the mounts are verified against: a single workspace root, the same folder the Pi
+// hooks trust. Multi-root or folderless windows have no verified session folder to offer.
+function sbxRoot() {
+    const folders = vscode.workspace.workspaceFolders || [];
+    return folders.length === 1 ? folders[0].uri.fsPath : undefined;
+}
+function loadSbxBindings() {
+    const raw = readJson(SBX_BINDINGS_FILE);
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+}
+function sbxBindingFor(sessionId) {
+    if (!sessionId) return null;
+    const v = loadSbxBindings()[sessionId];
+    return v && typeof v === 'object' && typeof v.name === 'string' && typeof v.path === 'string'
+        && typeof v.claudeAvailable === 'boolean' && typeof v.piAvailable === 'boolean' ? v : null;
+}
+function saveSbxBinding(sessionId, selection) {
+    if (!sessionId) return;
+    const bindings = loadSbxBindings();
+    if (selection) bindings[sessionId] = { name:selection.name, path:selection.path, cli:selection.cli,
+        claudeAvailable:selection.claudeAvailable, piAvailable:selection.piAvailable };
+    else if (Object.hasOwn(bindings, sessionId)) delete bindings[sessionId];
+    else return;
+    writeJson(SBX_BINDINGS_FILE, bindings);
+}
+function makeSbxController() {
+    try {
+        // The selections map lives in the cross-module state: hooks may hold a second copy of
+        // this module, and a selection made through one copy has to be visible to the other.
+        const runtime = (S.sbxRuntime ||= { selections: new WeakMap(), epochs: new WeakMap(), revision: 0 });
+        return require('./sbx-controller.cjs').createSandboxController({
+            runtime,
+            backend: sbxBackend,
+            settings: {
+                get: () => readJson(SBX_SETTINGS_FILE)?.enabled === true,
+                set: (value) => writeJson(SBX_SETTINGS_FILE, { enabled: value }),
+            },
+            cwd: () => sbxRoot(),
+            trusted: () => vscode.workspace.isTrusted === true,
+            preflight: async () => {},
+            changed: () => broadcast(),
+            warn: (message) => vscode.window.showWarningMessage(message),
+        });
+    } catch {
+        // A runtime copy without the sandbox modules keeps the host alive: the menu reports sbx
+        // as unavailable and every action names its refusal instead of failing silently.
+        return {
+            state: () => ({ available:false, enabled:false, selected:null }),
+            selection: () => null, clear: () => {},
+            select: async () => { throw Error('Sandbox support is unavailable in this runtime copy.'); },
+            enable: async () => { throw Error('sbx not found.'); },
+            list: async () => [],
+        };
+    }
+}
+const sbxController = makeSbxController();
+// The live tab pick wins while it exists; otherwise the session's saved record decides — the same
+// precedence a provider route uses.
+function sbxSelectionFor(sessionId, webview) {
+    const live = sbxController.selection(webview);
+    if (live) return live;
+    return sessionId ? sbxBindingFor(sessionId) : null;
+}
+function sbxStateFor(webview, selection) {
+    const state = sbxController.state(webview);
+    return { ...state, selected: state.available && selection ? selection.name : null };
+}
+// The environment a tab or session runs in: the live pick wins, then the saved sandbox
+// selection, otherwise the host. Defaults, pins and bindings are all keyed by this name.
+function envNameFor(sessionId, webview) {
+    const live = webview ? sbxController.selection(webview) : null;
+    if (live) return live.name;
+    if (sessionId) {
+        const saved = sbxBindingFor(sessionId);
+        if (saved) return saved.name;
+    }
+    if (webview?.__ccxSessionId) {
+        const saved = sbxBindingFor(webview.__ccxSessionId);
+        if (saved) return saved.name;
+    }
+    return HOST_ENV;
+}
+// The Providers section also lives in the sessions sidebar, a separate webview without a panel
+// or a session of its own. What it draws must follow the chat tab the user is actually looking at,
+// not the host: its environment, provider list and defaults come from that tab's view.
+function isPanelWebview(webview) {
+    for (const view of S.panels.values()) if (view === webview) return true;
+    return false;
+}
+function envViewFor(webview) {
+    if (!webview || isPanelWebview(webview)) return webview;
+    const active = S.lastActivePanel && isPanelWebview(S.lastActivePanel)
+        ? S.lastActivePanel : [...S.panels.values()].at(-1);
+    return active || webview;
+}
+function envNameForWebview(webview) {
+    const view = envViewFor(webview);
+    return envNameFor(view?.__ccxSessionId || null, view);
+}
+function sbxSelectionForWebview(webview) {
+    const view = envViewFor(webview);
+    return sbxSelectionFor(view?.__ccxSessionId || null, view);
+}
+// Whether the active chat is bound to a Docker Sandbox. Inside the sandbox every action is
+// already contained by the guest filesystem and network boundary, so the editor may offer its
+// bypass-permissions mode there even when the host setting leaves it off.
+function sandboxBypassAllowed() {
+    const candidates = [S.lastActiveWebview, S.lastActivePanel];
+    for (const view of candidates) {
+        if (!view) continue;
+        const target = envViewFor(view) || view;
+        if (sbxController.selection(view) || sbxController.selection(target)) return true;
+        const sid = view.__ccxSessionId || target?.__ccxSessionId;
+        if (sid && sbxBindingFor(sid)) return true;
+    }
+    return false;
+}
+globalThis.__ccxSandboxBypassAllowed = sandboxBypassAllowed;
+// Which CLIs an environment really has: probed inside a sandbox, installed on the host.
+function envClis(env, selection) {
+    if (selection && selection.name === env) {
+        return { claude: selection.claudeAvailable === true, pi: selection.piAvailable === true };
+    }
+    if (env === HOST_ENV) return { claude: true, pi: piAvailable() };
+    return { claude: false, pi: false };
+}
+// Provider profiles inside a sandbox live in that sandbox's own ~/.claude/profiles and are read
+// through sbx exec into a per-environment cache. The host reads its own directory directly.
+async function refreshSbxProfiles(selection) {
+    if (!selection || !selection.name || selection.name === HOST_ENV) return null;
+    const mod = require('./sbx.cjs');
+    const loading = (S.sbxProfilesLoading ||= new Map());
+    if (loading.has(selection.name)) return loading.get(selection.name);
+    const task = (async () => {
+        try {
+            const result = await mod.readProfiles(selection.name, selection.hostCwd || sbxRoot(), selection.path);
+            const store = { envs: result.envs || {}, raws: result.raws || {}, home: result.home || '', at: Date.now() };
+            (S.sbxProfiles ||= new Map()).set(selection.name, store);
+            return store;
+        } catch (e) {
+            dlog('sbx profiles read failed', { name: selection.name, error: e.message });
+            const store = { envs:{}, raws:{}, error:e.message, at:Date.now() };
+            (S.sbxProfiles ||= new Map()).set(selection.name, store);
+            return store;
+        } finally {
+            loading.delete(selection.name);
+        }
+    })();
+    loading.set(selection.name, task);
+    return task;
+}
+function sbxProfileStore(name) {
+    return S.sbxProfiles?.get(name) || null;
+}
+function profileNamesForEnv(env) {
+    if (!env || env === HOST_ENV) return listProfiles();
+    const store = sbxProfileStore(env);
+    const names = store ? Object.keys(store.envs || {}) : [];
+    return [BUILTIN_PROFILE, ...names.filter((n) => n !== BUILTIN_PROFILE)];
+}
+function profileEnvFor(env, name) {
+    if (name === BUILTIN_PROFILE) return {};
+    if (!env || env === HOST_ENV) return profileEnv(name);
+    const envs = sbxProfileStore(env)?.envs || {};
+    return Object.prototype.hasOwnProperty.call(envs, name) ? envs[name] : {};
+}
+// Pi providers inside a sandbox are whatever that sandbox's own Pi CLI lists. The catalog is
+// cached per environment, never merged with the host's.
+async function refreshSbxPiCatalog(selection) {
+    if (!selection || !selection.name || selection.name === HOST_ENV) return [];
+    if (selection.piAvailable !== true) {
+        (S.sbxPiCatalogs ||= new Map()).set(selection.name, []);
+        return [];
+    }
+    const loading = (S.sbxPiLoading ||= new Map());
+    if (loading.has(selection.name)) return loading.get(selection.name);
+    const task = (async () => {
+        let rows = [];
+        try {
+            const mod = require('./sbx.cjs');
+            const result = await mod.readPiModels(selection.name, selection.hostCwd || sbxRoot(), selection.path);
+            if (result && result.available) {
+                rows = require('./pi-cli.cjs').parseModels(result.stdout);
+            }
+        } catch (e) {
+            dlog('sbx pi catalog read failed', { name: selection.name, error: e.message });
+        }
+        (S.sbxPiCatalogs ||= new Map()).set(selection.name, rows);
+        return rows;
+    })();
+    loading.set(selection.name, task);
+    try { return await task; } finally { loading.delete(selection.name); }
+}
+function piCatalogForEnv(env, selection) {
+    if (!env || env === HOST_ENV) return piCatalog();
+    if (!selection || selection.piAvailable !== true) return S.sbxPiCatalogs?.get(env) || [];
+    return S.sbxPiCatalogs?.get(env) || [];
+}
+// Applies an environment's own defaults when it is selected: the saved default CLI wins, else
+// the only available CLI is taken; otherwise the menu has to ask. The same rule continues with
+// the provider and, for Pi, the model. `choose` names the missing step for the page to open.
+function applyEnvironmentRoute(webview, selection) {
+    const env = selection?.name || HOST_ENV;
+    const clis = envClis(env, selection);
+    const avail = ['claude', 'pi'].filter((c) => clis[c]);
+    const sessionId = webview.__ccxSessionWeak ? null : webview.__ccxSessionId || null;
+    const savedEntry = readDefaultCliEntries().entries[env];
+    let cli = savedEntry?.cli && avail.includes(savedEntry.cli) ? savedEntry.cli : null;
+    if (!cli && avail.length === 1) cli = avail[0];
+    if (!cli) {
+        S.profileByWebview.delete(webview);
+        webview.__ccxSessionModel = null;
+        return { choose:'cli' };
+    }
+    if (cli === 'pi') {
+        const catalog = piCatalogForEnv(env, selection);
+        let provider = savedEntry?.provider && typeof savedEntry.provider === 'string' ? savedEntry.provider : null;
+        if (provider && catalog.length && !catalog.some((r) => r.provider === provider)) provider = null;
+        if (!provider && catalog.length === 1) provider = catalog[0].provider;
+        if (!provider) {
+            S.profileByWebview.delete(webview);
+            webview.__ccxSessionModel = null;
+            return { choose:'provider' };
+        }
+        const entry = catalog.find((r) => r.provider === provider);
+        const inCatalog = (id) => validModelId(id) && (!entry || entry.models.includes(id));
+        let model = modelPreferences.get('pi:' + provider, env).defaultModel;
+        if (!inCatalog(model)) model = savedEntry?.provider === provider && inCatalog(savedEntry.model) ? savedEntry.model : null;
+        S.profileByWebview.set(webview, 'pi:' + provider);
+        webview.__ccxSessionModel = model;
+        if (sessionId) bindTab(webview, sessionId);
+        return model ? {} : { choose:'model', provider };
+    }
+    const names = profileNamesForEnv(env);
+    let profile = loadDefaultProfile(env);
+    if (!profile && names.length === 1) profile = names[0];
+    if (!profile && names.length > 1) {
+        S.profileByWebview.delete(webview);
+        webview.__ccxSessionModel = null;
+        return { choose:'provider', cli:'claude' };
+    }
+    if (!profile) profile = null; // no named profiles: the guest/CLI's own settings are the provider
+    const preferred = profile ? modelPreferences.get(profile, env).defaultModel : null;
+    S.profileByWebview.set(webview, profile);
+    webview.__ccxSessionModel = validModelId(preferred) ? preferred : null;
+    if (sessionId) bindTab(webview, sessionId);
+    return {};
 }
 
 function loadPiHealth() {
@@ -903,14 +1252,24 @@ function profileFromSettings() {
 // session binding — has said otherwise. It lives in Vannevar's own directory rather than settings.json,
 // which this extension never writes. A name that no longer matches a profile is dropped, so deleting a
 // profile file also clears the default that pointed at it.
-function loadDefaultProfile() {
+function readDefaultProfileEntries() {
     const raw = readJson(DEFAULT_PROFILE_FILE);
-    const name = raw && typeof raw.name === 'string' ? raw.name : null;
-    return name && listProfiles().includes(name) ? name : null;
+    if (raw && raw.env && typeof raw.env === 'object' && !Array.isArray(raw.env)) return { ...raw.env };
+    if (raw && typeof raw.name === 'string' && raw.name) return { [HOST_ENV]:raw.name };
+    return {};
+}
+function loadDefaultProfile(env = HOST_ENV) {
+    const name = readDefaultProfileEntries()[env];
+    return typeof name === 'string' && name && profileNamesForEnv(env).includes(name) ? name : null;
 }
 
-function saveDefaultProfile(name) {
-    writeJson(DEFAULT_PROFILE_FILE, name && listProfiles().includes(name) ? { name } : {});
+function saveDefaultProfile(name, env = HOST_ENV) {
+    const entries = readDefaultProfileEntries();
+    if (name && profileNamesForEnv(env).includes(name)) entries[env] = name;
+    else delete entries[env];
+    const keys = Object.keys(entries);
+    writeJson(DEFAULT_PROFILE_FILE,
+        keys.length === 1 && keys[0] === HOST_ENV ? { name:entries[HOST_ENV] } : { version:2, env:entries });
 }
 
 function effectiveProfile(sessionId, webview) {
@@ -1199,8 +1558,14 @@ async function piMcpRequest(view,m) {
     return {};
 }
 
+function piProxyDescriptor() {
+    // The descriptor is needed on every Pi route even when no translator process runs: the bridge
+    // owns the chat, while the translator is spawned lazily for the panels that still use it
+    // (Pi command discovery, delegated runs).
+    return S.piProxy ||= {port:crypto.randomInt(49152, 65536), token:crypto.randomUUID()};
+}
 function ensurePiProxy() {
-    const proxy = S.piProxy ||= {port:crypto.randomInt(49152, 65536), token:crypto.randomUUID()};
+    const proxy = piProxyDescriptor();
     if (proxy.child || !fs.existsSync(PI_PROXY_SCRIPT) || !piAvailable()) return proxy;
     const {resolveNode} = require('./pi-cli.cjs');
     const env = {...process.env, ELECTRON_RUN_AS_NODE:'1', VANNEVAR_PI_TOKEN:proxy.token,
@@ -1210,21 +1575,9 @@ function ensurePiProxy() {
         env, stdio:['ignore','ignore','ignore','ipc'], windowsHide:true,
     });
     proxy.child = child;
-    child.on('message', msg => {
-        if (proxy.child !== child || msg?.type !== 'effort') return;
-        for (const view of S.webviews) {
-            const launch = launchRecords.get(view.__ccxChannelId);
-            if (launch?.webview !== view || launch.effortKey !== msg.key) continue;
-            post(view,{type:'ccx:effort',effortKey:msg.key,seq:msg.seq,level:msg.level,levels:msg.levels,error:msg.error});
-        }
-    });
     const clear = () => {
         if (proxy.child !== child) return;
         proxy.child = null;
-        for (const view of S.webviews) {
-            const launch = launchRecords.get(view.__ccxChannelId);
-            if (launch?.webview === view && launch.effortKey) post(view,{type:'ccx:effortReset',effortKey:launch.effortKey});
-        }
     };
     child.once('exit', clear);
     child.once('error', clear);
@@ -1977,6 +2330,10 @@ function optionalProgressEnvironment(env, opts, context) {
 }
 
 function envFor(baseEnv, resumeSessionId, opts, context) {
+    // The requested resume id outlives the host-transcript guard below: a sandbox chat keeps its
+    // transcript inside the sandbox, so the host has none under that id, yet the id is still the
+    // key the session's sandbox binding was stored under.
+    const requestedResume = resumeSessionId;
     let launch;
     try { launch = resolveLaunch(context, opts); } catch {}
     // Guarding the resume is independent of the profile: even a plain Anthropic tab can be relaunched
@@ -1988,22 +2345,110 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         opts.resume = undefined;
         resumeSessionId = undefined;
     }
+    // A tab bound to a sandbox launches its chat CLI through `sbx exec` instead of the host
+    // executable. The hook is installed before anything below reads or writes the options, and a
+    // sandbox that cannot host the chat throws here — the launch fails where it started, never on
+    // the host. The transport env itself is built inside sbx-chat; this handoff only names the
+    // mounts-verified root and the transcript lookup the conversation copy needs.
+    const liveSbx = launch?.webview ? sbxController.selection(launch.webview) : null;
+    const boundSbx = (requestedResume && sbxBindingFor(requestedResume))
+        || (launch?.webview?.__ccxSessionId && sbxBindingFor(launch.webview.__ccxSessionId)) || null;
+    const sbxLaunch = liveSbx || boundSbx;
+    if (launch?.webview || requestedResume) {
+        dlog('sbx launch check', { launch: Boolean(launch), tab: Boolean(launch?.webview), live: liveSbx?.name || null,
+            bound: boundSbx?.name || null, session: requestedResume || 'new' });
+    }
     const id = resumeSessionId || launch?.sessionId;
     const tab = launch?.webview;
     const legacy = !tab && S.webviews.size <= 1 && (!id || !S.webviews.size) ? S.pendingProfile : null;
     const route = launch?.route || (legacy ? {profile:legacy} : routeFor(id,tab));
     const {profile} = route;
     const pi = isPi(profile);
+    const runEnv = sbxLaunch?.name || HOST_ENV;
+    const attachBridgeEvents = (launchRecord, child) => {
+        if (!launchRecord || !child) return;
+        launchRecord.piBridgeChild = child;
+        launchRecord.piBridgePending = false;
+        if (launchRecord.pendingEfforts?.length) {
+            for (const pending of launchRecord.pendingEfforts.splice(0)) {
+                try { child.send(pending); } catch {}
+            }
+        }
+        child.on('message', (msg) => {
+            if (launchRecord.piBridgeChild !== child || !msg || msg.type !== 'effort' || !launchRecord.webview) return;
+            post(launchRecord.webview, { type: 'ccx:effort', effortKey: msg.key, seq: msg.seq,
+                level: msg.level, levels: msg.levels, error: msg.error });
+        });
+        child.once('exit', () => {
+            if (launchRecord.piBridgeChild !== child) return;
+            launchRecord.piBridgeChild = null;
+            launchRecord.piBridgePending = false;
+            if (launchRecord.webview && launchRecord.effortKey) {
+                post(launchRecord.webview, { type: 'ccx:effortReset', effortKey: launchRecord.effortKey });
+            }
+        });
+    };
+    if (sbxLaunch && opts && typeof opts === 'object') {
+        try {
+            if (pi) {
+                if (sbxLaunch.piAvailable !== true) throw Error('Pi CLI is unavailable in this sandbox.');
+                if (launch) launch.piBridgePending = true;
+                const sbxFile = sbxBackend()?.resolveSbx();
+                require('./pi-bridge-host.cjs').installPiBridge(opts, {
+                    mode: 'sandbox', selection: sbxLaunch, provider: profile.slice(3), model: route.model,
+                    runtimeDir: DIR, sessionId: launch?.sessionId, sbxFile,
+                    onSpawn: (child) => attachBridgeEvents(launch, child),
+                });
+                dlog('pi bridge installed', { mode: 'sandbox', name: sbxLaunch.name, provider: profile.slice(3), model: route.model });
+            } else {
+                // The profile lives inside the sandbox when it runs there: forward only that profile's
+                // own environment variables to the guest CLI, never the host's spawn environment.
+                const guestProfileEnv = profile && !isPi(profile) ? profileEnvFor(runEnv, profile) : {};
+                const selection = { ...sbxLaunch, profileEnv: guestProfileEnv };
+                require('./sbx-chat.cjs').installSandboxChat(opts, selection, {
+                    sandboxCommand: (name, guestCwd, argv, hostRoot, envVars) => require('./sbx.cjs').sandboxCommand(name, guestCwd, argv, hostRoot, envVars),
+                    transcriptPath: transcriptPathFor,
+                });
+                dlog('sbx chat transport installed', { name: sbxLaunch.name, path: sbxLaunch.path, session: resumeSessionId || 'new' });
+            }
+        } catch (e) {
+            // Fail closed: without a spawn hook of its own the SDK would start the host CLI, which
+            // is exactly the reroute a sandbox refusal must never perform. The throwing hook keeps
+            // the failure where the decision was made, with the reason attached.
+            dlog('sbx launch refused', { name: sbxLaunch.name, error: e.message });
+            if (launch) launch.piBridgePending = false;
+            console.log(`ccx: refusing to launch in sandbox "${sbxLaunch.name}" — ${e.message}`);
+            const refusal = e.message;
+            opts.spawnClaudeCodeProcess = () => { throw new Error(refusal); };
+        }
+    } else if (pi && opts && typeof opts === 'object') {
+        try {
+            if (launch) launch.piBridgePending = true;
+            require('./pi-bridge-host.cjs').installPiBridge(opts, {
+                mode: 'host', provider: profile.slice(3), model: route.model, runtimeDir: DIR,
+                sessionId: launch?.sessionId, cwd: opts.cwd || (vscode.workspace.workspaceFolders || [])[0]?.uri?.fsPath,
+                onSpawn: (child) => attachBridgeEvents(launch, child),
+            });
+            dlog('pi bridge installed', { mode: 'host', provider: profile.slice(3), model: route.model });
+        } catch (e) {
+            dlog('pi bridge refused', { error: e.message });
+            if (launch) launch.piBridgePending = false;
+            const refusal = e.message;
+            opts.spawnClaudeCodeProcess = () => { throw new Error(refusal); };
+        }
+    }
     const direct = !pi && targetsAnthropic(profile, baseEnv);
     let adapter;
     if (launch) launch.piHooks=undefined;
-    if (launch && opts && vscode.workspace.isTrusted === true && !opts.allowedControlRequests && !context?.manager?.isConfined?.() && piAvailable()) {
+    if (launch && opts && vscode.workspace.isTrusted === true && !opts.allowedControlRequests && !context?.manager?.isConfined?.() && (piAvailable() || (pi && sbxLaunch?.piAvailable === true))) {
         const folder = opts.cwd && vscode.workspace.getWorkspaceFolder?.(vscode.Uri.file(opts.cwd));
         launch.piCwd = folder?.uri.fsPath;
         launch.piHooks = piContext(launch.piCwd);
     }
     if (pi) {
-        if (launch?.piHooks?.trusted) {
+        // Host Pi MCP configuration is host-only: a sandboxed Pi runs with the guest's own MCP
+        // configuration, and only the bridge-delivered Vannevar tools are added to it.
+        if (launch?.piHooks?.trusted && runEnv === HOST_ENV) {
             try {
                 const servers = piMcp(launch.piCwd).servers();
                 launch.piServers = Object.keys(servers).filter(name=>!Object.hasOwn(opts.mcpServers || {},name));
@@ -2012,7 +2457,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
             } catch { vscode.window.showErrorMessage('Cannot load Pi MCP configuration. Check mcp.json.'); }
         }
         const selectedPi = {provider:profile.slice(3), model:route.model};
-        const proxy = ensurePiProxy();
+        const proxy = piProxyDescriptor();
         const endpoint = `http://127.0.0.1:${piAvailable() ? proxy.port : 0}`;
         if (launch) launch.effortKey ||= crypto.randomUUID();
         adapter = {
@@ -2025,10 +2470,10 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         if (opts && validModelId(route.model)) opts.model = route.model;
     } else if (!direct) {
         const preferenceProfile = profile || 'claude';
-        const preferences = modelPreferences.get(preferenceProfile);
-        const profileModel = profile ? modelOf(profileEnv(profile)) : '';
+        const preferences = modelPreferences.get(preferenceProfile, runEnv);
+        const profileModel = profile ? modelOf(profileEnvFor(runEnv, profile)) : '';
         const switching = launch?.applyModelDefault === true;
-        const sessionModel = route.model || (resumeSessionId ? modelPreferences.getSession(resumeSessionId, preferenceProfile) : null);
+        const sessionModel = route.model || (resumeSessionId ? modelPreferences.getSession(resumeSessionId, preferenceProfile, runEnv) : null);
         const preferredModel = !switching && validModelId(sessionModel) ? sessionModel
             : validModelId(preferences.defaultModel) ? preferences.defaultModel
             : validModelId(profileModel) ? profileModel : undefined;
@@ -2039,7 +2484,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         if (launchRecords.get(channelId) === launch) {
             const model = opts?.model || null;
             const settings = currentEnv();
-            const wanted = adapter || (profile ? profileEnv(profile) : baseEnv);
+            const wanted = adapter || (profile ? profileEnvFor(runEnv, profile) : baseEnv);
             const conflict = profile && (pi || crossesProvider(profile)) && Object.keys(settings).some(key =>
                 (CREDENTIAL_KEYS.includes(key) || /^ANTHROPIC_(DEFAULT_\w+_)?MODEL$/.test(key)) && String(settings[key]) !== String(wanted[key] ?? ''));
             const upstream = adapterUpstream(wanted?.ANTHROPIC_BASE_URL || '');
@@ -2051,7 +2496,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
             }
             const responses = protocol === 'responses';
             const effortLevels = !upstream || pi ? undefined : responses && !config?.reasoningEffort ? ['low','medium','high','xhigh'] : [];
-            launch.identity = {type:'ccx:route', channelId, thirdParty:!pi && !direct, effortLevels, effortKey:launch.effortKey, sessionId:launch.sessionId, draftFrom:launch.draftFrom, profile:profile || profileFromSettings(), model, conflict:!!conflict};
+            launch.identity = {type:'ccx:route', channelId, thirdParty:!pi && !direct, effortLevels, effortKey:launch.effortKey, sessionId:launch.sessionId, draftFrom:launch.draftFrom, profile:profile || (runEnv === HOST_ENV ? profileFromSettings() : null), model, conflict:!!conflict};
             if (opts) {
                 opts.hooks ||= {};
                 opts.hooks.PreToolUse ||= [];
@@ -2082,7 +2527,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     if (profile) {
         for (const k of managedKeys()) delete env[k];
         if (pi || crossesProvider(profile)) for (const k of CREDENTIAL_KEYS) delete env[k];
-        Object.assign(env, adapter || profileEnv(profile));
+        Object.assign(env, adapter || profileEnvFor(runEnv, profile));
     }
 
     // Local adapter: without this the CLI routes even 127.0.0.1 through the corporate proxy and cannot connect
@@ -2124,6 +2569,14 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         if (fs.existsSync(server) && !Object.hasOwn(opts.mcpServers || {},'vannevar')) {
             // Keep the native MCP permission boundary. Only this server gets the route descriptor.
             const serverEnv={ELECTRON_RUN_AS_NODE:'1',VANNEVAR_AGENT_PI_ROOT:launch.piHooks.cwd || opts.cwd || process.cwd()};
+            // Sandbox delegation rides the same server: enabled only when the window turned it on,
+            // rooted at the workspace the mounts were verified against. A parent name is not set
+            // here — the host chat is the parent until a launch actually runs inside a sandbox.
+            const sbxRootDir = sbxRoot();
+            if (readJson(SBX_SETTINGS_FILE)?.enabled === true && sbxRootDir) {
+                serverEnv.VANNEVAR_SBX_ENABLED = '1';
+                serverEnv.VANNEVAR_SBX_ROOT = sbxRootDir;
+            }
             if (pi) Object.assign(serverEnv,{VANNEVAR_PI_PROFILE:profile,VANNEVAR_PI_MODEL:route.model,
                 VANNEVAR_PI_ENDPOINT:adapter.ANTHROPIC_BASE_URL,VANNEVAR_PI_AUTH:adapter.ANTHROPIC_AUTH_TOKEN,
                 VANNEVAR_PI_ROUTE:launch.effortKey});
@@ -2135,7 +2588,8 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
         if (pi) progressEnv.ENABLE_TOOL_SEARCH ??= 'false';
     }
     dlog('envFor', { profile, session: resumeSessionId || 'new', baseUrl: env.ANTHROPIC_BASE_URL });
-    console.log(`ccx: spawning with profile "${profile}" (session ${resumeSessionId || 'new'})`);
+    if (sbxLaunch) console.log(`ccx: spawning in sandbox "${sbxLaunch.name}" (${sbxLaunch.path}, session ${resumeSessionId || 'new'})`);
+    else console.log(`ccx: spawning with profile "${profile}" (session ${resumeSessionId || 'new'})`);
     return progressEnv;
 }
 
@@ -2217,16 +2671,16 @@ function looksLikePlaceholderKey(value) {
     return typeof value === 'string' && /^(?:sk-)?(?:replace|placeholder|dummy|fake)/i.test(value.trim());
 }
 
-async function catalogFor(profile, refresh = false) {
+async function catalogFor(profile, refresh = false, envName = HOST_ENV) {
     if (isPi(profile)) {
         if (refresh) piCatalogCache = null;
         const entry = piCatalog().find(item => item.provider === profile.slice(3));
         const vision = new Set(entry?.vision);
         return {available:!!entry, models:(entry?.models || []).map(id => ({id,name:id,vision:vision.has(id)}))};
     }
-    const env = profile ? profileEnv(profile) : currentEnv();
+    const env = profile ? profileEnvFor(envName, profile) : (envName === HOST_ENV ? currentEnv() : profileEnvFor(envName, profile));
     const proxyConfig = readJson(path.join(DIR, 'proxy.json')) || {};
-    const key = crypto.createHash('sha256').update(JSON.stringify({ profile, env, proxyConfig })).digest('hex');
+    const key = crypto.createHash('sha256').update(JSON.stringify({ profile, envName, env, proxyConfig })).digest('hex');
     const cached = modelCatalogCache.get(key);
     if (!refresh && cached && Date.now() - cached.at < 60000) return cached.promise;
     const upstreamName = adapterUpstream(env?.ANTHROPIC_BASE_URL || '');
@@ -2476,12 +2930,89 @@ function endpointOf(name, env) {
     }
 }
 
-// A profile is a JSON file nothing in this UI edits, so "open the profile" means exactly that: hand
-// the path to VS Code and let the editor own it. The name comes off a page message, so it is checked
-// against the profile list rather than pasted into a path — a webview must never be able to name an
-// arbitrary file for the host to open.
-function openProfileFile(name) {
-    if (typeof name !== 'string' || !listProfiles().includes(name)) return false;
+// A profile is a JSON file. On the host it is opened in place; inside a sandbox the guest file is
+// mirrored to a temp copy on the host, edited there and written back through sbx on save.
+function profileSelectionFor(webview, sessionId, env) {
+    const live = webview ? sbxController.selection(webview) : null;
+    if (live && live.name === env) return live;
+    const bound = (sessionId && sbxBindingFor(sessionId)) || (webview?.__ccxSessionId && sbxBindingFor(webview.__ccxSessionId));
+    return bound && bound.name === env ? { ...bound, hostCwd: bound.hostCwd || sbxRoot() } : null;
+}
+async function openGuestProfile(selection, name, raw) {
+    await refreshSbxProfiles(selection);
+    const store = sbxProfileStore(selection.name);
+    if (store && raw === undefined) raw = store.raws?.[name]
+        || JSON.stringify({ env: store.envs?.[name] || {} }, null, 4) + '\n';
+    if (raw === undefined) raw = JSON.stringify({ env: {} }, null, 4) + '\n';
+    const dir = path.join(DIR, 'sbx-edit', selection.name);
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, name + '.json');
+    fs.writeFileSync(file, raw, { mode: 0o600 });
+    try {
+        await vscode.window.showTextDocument(vscode.Uri.file(file));
+    } catch (e) {
+        dlog('open guest profile failed', e.message);
+    }
+    const key = selection.name + ':' + name;
+    const watchers = (S.sbxEditWatchers ||= new Map());
+    if (watchers.has(key)) return true;
+    let timer = null;
+    try {
+        const watcher = fs.watch(dir, { persistent:false }, (_event, changed) => {
+            if (changed && String(changed) !== name + '.json') return;
+            clearTimeout(timer);
+            timer = setTimeout(async () => {
+                try {
+                    const text = fs.readFileSync(file, 'utf8');
+                    JSON.parse(text);
+                    const mod = require('./sbx.cjs');
+                    await mod.writeProfile(selection.name, selection.hostCwd || sbxRoot(), selection.path, name, text);
+                    const liveStore = sbxProfileStore(selection.name);
+                    if (liveStore) {
+                        liveStore.raws = liveStore.raws || {};
+                        liveStore.raws[name] = text;
+                        try {
+                            const data = JSON.parse(text);
+                            if (data && data.env && typeof data.env === 'object' && !Array.isArray(data.env)) {
+                                liveStore.envs = liveStore.envs || {};
+                                const env = {};
+                                for (const [k, v] of Object.entries(data.env)) {
+                                    if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') env[k] = String(v);
+                                }
+                                liveStore.envs[name] = env;
+                            }
+                        } catch {}
+                    }
+                    broadcast();
+                } catch (e) {
+                    dlog('guest profile save failed', { name, error: e.message });
+                    vscode.window.showErrorMessage('Could not save the provider profile in the sandbox: ' + e.message);
+                }
+            }, 300);
+        });
+        watchers.set(key, watcher);
+    } catch (e) {
+        dlog('guest profile watch failed', e.message);
+    }
+    return true;
+}
+async function openProfileFile(name, env = HOST_ENV, webview = null) {
+    if (name === BUILTIN_PROFILE) {
+        vscode.window.showInformationMessage('Claude is built in and has no profile file.');
+        return false;
+    }
+    if (env !== HOST_ENV) {
+        const view = envViewFor(webview);
+        const selection = profileSelectionFor(view, view?.__ccxSessionId || null, env);
+        if (!selection) {
+            vscode.window.showErrorMessage('The sandbox for this profile is not available.');
+            return false;
+        }
+        await refreshSbxProfiles(selection);
+        if (typeof name !== 'string' || !profileNamesForEnv(env).includes(name)) return false;
+        return openGuestProfile(selection, name);
+    }
+    if (typeof name !== 'string' || !profileNamesForEnv(env).includes(name)) return false;
     try {
         vscode.window.showTextDocument(vscode.Uri.file(path.join(PROFILES_DIR, `${name}.json`)));
         return true;
@@ -2489,6 +3020,70 @@ function openProfileFile(name) {
         dlog('open profile failed', e.message);
         return false;
     }
+}
+function validNewProfileName(value, env) {
+    const name = typeof value === 'string' ? value.trim() : '';
+    if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name)) return 'Use 1-64 Latin letters, digits, dots, dashes or underscores; start with a letter or digit.';
+    if (name.toLowerCase() === BUILTIN_PROFILE) return 'Claude is built in and needs no profile.';
+    if (profileNamesForEnv(env).some((existing) => existing.toLowerCase() === name.toLowerCase())) return 'A profile with this name already exists here.';
+    return null;
+}
+async function addProviderFlow(webview, cli) {
+    if (cli === 'pi') return;
+    const env = envNameForWebview(webview);
+    const view = envViewFor(webview);
+    let selection = null;
+    if (env !== HOST_ENV) {
+        selection = profileSelectionFor(view, view?.__ccxSessionId || null, env);
+        if (!selection) {
+            vscode.window.showErrorMessage('The sandbox for this tab is not available.');
+            return;
+        }
+        await refreshSbxProfiles(selection);
+    }
+    const templates = require('./provider-templates.cjs');
+    const kinds = await vscode.window.showQuickPick(templates.listTypes(), {
+        placeHolder: 'Provider type for the new profile',
+    });
+    if (!kinds) return;
+    const name = await vscode.window.showInputBox({
+        prompt: 'Profile name',
+        placeHolder: 'my-provider',
+        validateInput: (value) => validNewProfileName(value, env) || null,
+    });
+    if (name === undefined) return;
+    const trimmed = name.trim();
+    const problem = validNewProfileName(trimmed, env);
+    if (problem) {
+        vscode.window.showErrorMessage(problem);
+        return;
+    }
+    const content = JSON.stringify(templates.templateFor(kinds.value || kinds), null, 4) + '\n';
+    if (env === HOST_ENV) {
+        fs.mkdirSync(PROFILES_DIR, { recursive: true });
+        fs.writeFileSync(path.join(PROFILES_DIR, `${trimmed}.json`), content, { mode: 0o600 });
+        broadcast();
+        await openProfileFile(trimmed, env, webview);
+        return;
+    }
+    const mod = require('./sbx.cjs');
+    await mod.writeProfile(selection.name, selection.hostCwd || sbxRoot(), selection.path, trimmed, content);
+    const store = sbxProfileStore(selection.name);
+    if (store) {
+        store.raws = store.raws || {};
+        store.raws[trimmed] = content;
+        try {
+            const data = JSON.parse(content);
+            store.envs = store.envs || {};
+            const parsed = {};
+            for (const [k, v] of Object.entries(data.env || {})) {
+                if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') parsed[k] = String(v);
+            }
+            store.envs[trimmed] = parsed;
+        } catch {}
+    }
+    broadcast();
+    await openGuestProfile(selection, trimmed, content);
 }
 
 // The one thing the page's resource list cannot do for itself: hand a URL to the OS, a file to the
@@ -2753,7 +3348,7 @@ function onChannelReady(manager, channelId) {
         if (launch?.identity?.thirdParty && typeof query?.getSettings === 'function') {
             const {profile,model} = launch.identity;
             if (profile && launch.identity.effortLevels?.length !== 0) {
-                catalogFor(profile).then(result => {
+                catalogFor(profile, false, envNameFor(launch.sessionId, launch.webview)).then(result => {
                     if (launchRecords.get(channelId) !== launch || launch.identity.model !== model) return;
                     const row = result.models?.find(item => item.id === model);
                     if (row?.effortLevels) post(launch.webview,{type:'ccx:effortLevels',channelId,profile,model,
@@ -2854,11 +3449,23 @@ function startChannel(channelId, server) {
 }
 
 function stateFor(sessionId, webview) {
-    const profiles = listProfiles();
-    const route = routeFor(sessionId, webview);
-    const active = route.profile || (webview && S.profileByWebview.has(webview) ? null : profileFromSettings());
+    const viewForEnv = envViewFor(webview);
+    const effectiveSessionId = viewForEnv === webview ? sessionId : (viewForEnv?.__ccxSessionId || null);
+    const route = routeFor(effectiveSessionId, viewForEnv);
+    const active = route.profile || (viewForEnv && S.profileByWebview.has(viewForEnv) ? null : profileFromSettings());
     const health = providerHealth();
     const piHealth = loadPiHealth();
+    const sbxSelection = sbxSelectionFor(effectiveSessionId, viewForEnv);
+    const env = sbxSelection?.name || HOST_ENV;
+    const profileNames = profileNamesForEnv(env);
+    // A tab restored straight into a sandbox has not fetched that sandbox's profiles yet: start the
+    // read and repaint once they arrive.
+    if (env !== HOST_ENV && sbxSelection && !sbxProfileStore(env)) {
+        const full = sbxSelection.hostCwd ? sbxSelection : { ...sbxSelection, hostCwd:sbxRoot() };
+        void refreshSbxProfiles(full).then(() => refreshSbxPiCatalog(full)).then(broadcast);
+    } else if (env !== HOST_ENV && sbxSelection && sbxSelection.piAvailable === true && !S.sbxPiCatalogs?.has(env)) {
+        void refreshSbxPiCatalog(sbxSelection.hostCwd ? sbxSelection : { ...sbxSelection, hostCwd:sbxRoot() }).then(broadcast);
+    }
     return {
         // A weak id stays on the host. The page adopts whatever arrives here as state.sessionId and
         // hands it straight back on ccx:apply as the id to resume — so a weak one would leave here as
@@ -2866,12 +3473,16 @@ function stateFor(sessionId, webview) {
         // models exactly as before; it is only not repeated to the page.
         sessionId: (webview && webview.__ccxSessionWeak ? null : sessionId) || null,
         active,
-        piAvailable: piAvailable(),
-        defaultCli: loadDefaultCli(),
+        // In a sandbox the CLIs that exist are the ones the probe found there; on the host they
+        // are the installed ones. The menu reads both to decide what it may offer.
+        piAvailable: sbxSelection ? sbxSelection.piAvailable === true : piAvailable(),
+        claudeAvailable: sbxSelection ? sbxSelection.claudeAvailable === true : true,
+        sbx: sbxStateFor(webview, sbxSelection),
+        defaultCli: loadDefaultCli(env) || (env === HOST_ENV ? { cli:'claude' } : null),
         // The profile new tabs fall back to, for the picker's default marker
-        defaultProfile: loadDefaultProfile(),
+        defaultProfile: loadDefaultProfile(env),
         // The history list resolves each row's provider from here
-        bindings: historyBindings(),
+        bindings: historyBindings(env),
         piServerNames: launchRecords.get(webview?.__ccxChannelId)?.piServers || [],
         attachmentPrompts: attachmentPrompts(),
         hiddenMessages: hiddenMessagesFor(sessionId),
@@ -2900,24 +3511,24 @@ function stateFor(sessionId, webview) {
             };
         })(),
         models: isPi(active) ? {opus:route.model} : active && active !== 'claude' ? modelsOf(active) : null,
-        modelPreferences: modelPreferences.get(active || 'claude'),
-        sessionModel: route.model || (sessionId ? modelPreferences.getSession(sessionId, active || 'claude') : null),
+        modelPreferences: modelPreferences.get(active || 'claude', env),
+        sessionModel: route.model || (effectiveSessionId ? modelPreferences.getSession(effectiveSessionId, active || 'claude', env) : null),
         // `now` rather than a per-row Date.now(): every age in the panel is then measured from the
         // same instant, so two rows probed together never read as a minute apart.
         now: Date.now(),
-        profiles: profiles.map((name) => {
-            const env = profileEnv(name);
+        profiles: profileNames.map((name) => {
+            const envVars = profileEnvFor(env, name);
             return {
                 name,
-                model: modelOf(env),
-                baseUrl: env.ANTHROPIC_BASE_URL || '',
-                endpoint: endpointOf(name, env),
+                model: modelOf(envVars),
+                baseUrl: envVars.ANTHROPIC_BASE_URL || '',
+                endpoint: endpointOf(name, envVars),
                 health: healthFor(name, health),
             };
-        }).concat(piCatalog().map(({provider,models}) => {
+        }).concat(piCatalogForEnv(env, sbxSelection).map(({provider,models}) => {
             const name = 'pi:' + provider;
-            const h = piHealth[provider];
-            return {name, model:modelPreferences.get(name).defaultModel || models[0], endpoint:'Pi CLI',
+            const h = env === HOST_ENV ? piHealth[provider] : null;
+            return {name, model:modelPreferences.get(name, env).defaultModel || models[0], endpoint:'Pi CLI',
                 health:h ? {ok:h.ok,at:h.at,message:h.note} : null};
         })),
     };
@@ -3109,7 +3720,7 @@ function brandIconFor(panel) {
     const sessionId = panel && S.activeSessionByPanel ? S.activeSessionByPanel.get(panel) : null;
     const profile = panelProfile(panel);
     if (isPi(profile)) return iconForPiProvider(profile.slice(3));
-    if (!profile) return null;
+    if (!profile || profile === BUILTIN_PROFILE) return null;
     const icon = iconForProfile(profile);
     return icon && icon !== defaultIcon() ? icon : null;
 }
@@ -3186,6 +3797,7 @@ function iconDataUri(file) {
 function profileIcons() {
     const out = {};
     for (const name of listProfiles()) {
+        if (name === BUILTIN_PROFILE) continue;
         try {
             const uri = iconDataUri(iconForProfile(name));
             if (uri) out[name] = uri;
@@ -3752,7 +4364,13 @@ function noteSessionId(webview, sessionId, weak = false) {
     delete webview.__ccxPromptCacheTier;
     // Remembered so a later ccx:apply does not bind against an id only a weak source ever confirmed
     webview.__ccxSessionWeak = weak;
-    if (!weak) bindTab(webview, sessionId);
+    if (!weak) {
+        bindTab(webview, sessionId);
+        // A sandbox picked before the first turn has no session record to bind to yet; the id the
+        // CLI reports is the moment the choice becomes a durable per-session record.
+        const liveSbx = sbxController.selection(webview);
+        if (liveSbx) saveSbxBinding(sessionId, liveSbx);
+    }
     const panel = panelFor(webview);
     if (panel) {
         S.activeSessionByPanel.set(panel, sessionId);
@@ -3857,11 +4475,12 @@ function attachWebview(webview) {
     if (S.webviews.has(webview)) return;
     S.webviews.add(webview);
 
-    webview.onDidReceiveMessage((m) => {
+    webview.onDidReceiveMessage(async (m) => {
         if (!m || typeof m.type !== 'string') return;
         // The tab the user is last in is the only notion of "current" this host has, and it is where a
         // message that arrives from outside belongs.
         S.lastActiveWebview = webview;
+        if (isPanelWebview(webview)) S.lastActivePanel = webview;
         // The tab's own title, as the page renames it — the only human-readable name a tab has, and
         // the one the Channels picker shows instead of a session id.
         if (m.type === 'request' && m.request && m.request.type === 'rename_tab' && typeof m.request.title === 'string') {
@@ -3869,6 +4488,25 @@ function attachWebview(webview) {
         }
 
         if (m.type === 'launch_claude') {
+            // Before Claude resumes a transcript that went through the Pi bridge, normalize it:
+            // Pi turns must be a valid linear chain with tool results so Claude and the history
+            // view continue the whole conversation instead of branching back before Pi.
+            if (typeof m.resume === 'string' && m.resume) {
+                try {
+                    const file = transcriptPathFor(m.resume);
+                    if (file) require('./pi-transcript-repair.cjs').repairTranscriptFile(file, {
+                        version: readJson(path.join(DIR, 'patch-version.json'))?.version || '2.1.347',
+                        sessionId: m.resume, cwd: sbxRoot() || '',
+                    });
+                } catch {}
+            }
+            // A tab bound to a sandbox needs that sandbox's own profiles before the launch picks
+            // its provider and its profile environment.
+            const launchSbx = sbxController.selection(webview);
+            if (launchSbx && !sbxProfileStore(launchSbx.name)) await refreshSbxProfiles(launchSbx);
+            if (launchSbx && launchSbx.piAvailable === true && !S.sbxPiCatalogs?.has(launchSbx.name)) {
+                await refreshSbxPiCatalog(launchSbx);
+            }
             // The id this launch will run under is decided here, before the CLI starts. A resume
             // keeps the id it resumes — unless its transcript never came to be, which is a fresh
             // start under a new id rather than a resume of nothing. The CLI is told this id
@@ -3886,11 +4524,12 @@ function attachWebview(webview) {
                 webview.__ccxSessionModel = null;
             }
             if (resume || !repeat) webview.__ccxSessionId = resume;
+            const launchEnv = envNameFor(resume, webview);
             const route = routeFor(resume, webview);
             // Dropping a draft resume must not discard the explicit choice made before the first turn.
             if (fresh && !picked && !isPi(route.profile)) {
                 route.model = (repeat && webview.__ccxSessionModel) ||
-                    (resume && modelPreferences.getSession(resume, route.profile || 'claude')) || undefined;
+                    (resume && modelPreferences.getSession(resume, route.profile || 'claude', launchEnv)) || undefined;
             }
             const {profile,model} = route;
             S.profileByWebview.set(webview,profile);
@@ -3902,8 +4541,6 @@ function attachWebview(webview) {
             // pointing at it, because a relaunch is a new channel with a new id.
             if (typeof m.channelId === 'string' && m.channelId) {
                 const previous = webview.__ccxChannelId;
-                const previousKey = launchRecords.get(previous)?.effortKey;
-                if (previousKey && S.piProxy?.child?.connected) S.piProxy.child.send({type:'forget-effort',key:previousKey});
                 webview.__ccxChannelId = m.channelId;
                 setChannel(m.channelId, {});
                 if (previous && previous !== m.channelId && ![...S.webviews].some((w) => w !== webview && w.__ccxChannelId === previous)) {
@@ -3916,8 +4553,7 @@ function attachWebview(webview) {
                     applyModelDefault: webview.__ccxApplyModelDefault === true });
                 webview.__ccxApplyModelDefault = false;
             }
-            if (isPi(profile)) ensurePiProxy();
-            else if (profile) ensureProxy(profile);
+            if (!isPi(profile) && profile) ensureProxy(profile);
             dlog('launch_claude', {channelId:m.channelId, resume, session:sessionId, profile, model});
             // The capability is issued before the CLI is started and belongs to this tab alone:
             // a new tab gets its own session id and its own capability.
@@ -3935,7 +4571,7 @@ function attachWebview(webview) {
         // unless the profile routes through 127.0.0.1 and that port is actually closed.
         if (m.type === 'io_message') {
             const profile = effectiveProfile(webview.__ccxSessionId, webview);
-            if (isPi(profile)) { ensurePiProxy(); return; }
+            if (isPi(profile)) return;
             if (profile && localProxyPort(profile)) ensureProxy(profile);
             return;
         }
@@ -3992,10 +4628,21 @@ function attachWebview(webview) {
         } else if (m.type === 'ccx:models') {
             const profile = isPi(m.profile) ? m.profile : effectiveProfile(webview.__ccxSessionId, webview) || null;
             if ((m.profile || null) !== profile) return;
-            catalogFor(profile, m.refresh === true).then((result) => {
+            const env = envNameForWebview(webview);
+            if (env !== HOST_ENV && isPi(profile)) {
+                // Pi models inside a sandbox come from that guest Pi's own catalog, never from the
+                // host's providers.
+                const entry = piCatalogForEnv(env).find((r) => 'pi:' + r.provider === profile);
+                post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
+                    available: Boolean(entry), models: entry ? entry.models.map((id) => ({ id, name: id })) : [],
+                    error: entry ? undefined : 'Pi provider unavailable in this environment.',
+                    preferences: modelPreferences.get(profile, env) });
+                return;
+            }
+            catalogFor(profile, m.refresh === true, env).then((result) => {
                 if (!isPi(profile) && (effectiveProfile(webview.__ccxSessionId, webview) || null) !== profile) return;
                 post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
-                    ...result, preferences: modelPreferences.get(profile || 'claude') });
+                    ...result, preferences: modelPreferences.get(profile || 'claude', env) });
             }).catch(() => post(webview, { type: 'ccx:modelsResult', requestId: m.requestId, profile,
                 available: false, models: [], error: 'Model catalog unavailable.' }));
         } else if (m.type === 'ccx:modelSelected') {
@@ -4008,7 +4655,7 @@ function attachWebview(webview) {
                 if (m.channelId && m.channelId !== webview.__ccxChannelId) return;
                 if (launch?.webview === webview && launch.identity?.profile === profile && validModelId(m.model)) launch.identity.model = m.model;
                 const target = launch?.webview === webview && launch.draftFrom === sid ? launch.sessionId : sid;
-                modelPreferences.setSession(target, profile || 'claude', m.model);
+                modelPreferences.setSession(target, profile || 'claude', m.model, envNameForWebview(webview));
                 webview.__ccxSessionModel = m.model;
                 webview.__ccxApplyModelDefault = false;
                 post(webview, { type: 'ccx:state', ...stateFor(webview.__ccxSessionId || sid, webview) });
@@ -4017,7 +4664,8 @@ function attachWebview(webview) {
             const profile = isPi(m.profile) ? m.profile : effectiveProfile(webview.__ccxSessionId, webview) || null;
             if ((m.profile || null) !== profile) return;
             try {
-                const preferences = modelPreferences.update(profile || 'claude', m.action, m.id);
+                const env = envNameForWebview(webview);
+                const preferences = modelPreferences.update(profile || 'claude', m.action, m.id, env);
                 post(webview, { type: 'ccx:modelPreferenceResult', profile, preferences });
                 broadcast();
             } catch {
@@ -4048,14 +4696,17 @@ function attachWebview(webview) {
         } else if (m.type === 'ccx:apply') {
             const name = m.name || null;
             try {
-                if (isPi(name) && !piAvailable()) throw Error('Pi CLI not found. Install Pi or select Claude Code.');
+                const env = envNameForWebview(webview);
+                const envSelect = sbxSelectionForWebview(webview);
+                const clis = envClis(env, envSelect);
+                if (isPi(name) && !clis.pi) throw Error('Pi CLI not found in this environment.');
+                if (!isPi(name) && name && !profileNamesForEnv(env).includes(name)) throw Error(`Unknown provider profile "${name}" in this environment.`);
                 if (isPi(name) && !validModelId(m.model)) throw new Error('Choose a Pi model first.');
                 S.profileByWebview.set(webview, name);
                 webview.__ccxSessionModel = isPi(name) ? m.model : null;
                 webview.__ccxApplyModelDefault = true;
                 S.pendingProfile = isPi(name) ? null : name;
-                if (isPi(name)) ensurePiProxy();
-                else if (name) {
+                if (env === HOST_ENV && !isPi(name) && name) {
                     ensureProxy(name);
                     warnSettingsOverride(name);
                 }
@@ -4075,6 +4726,39 @@ function attachWebview(webview) {
                 post(webview,{type:'ccx:applyFailed'});
                 vscode.window.showErrorMessage(`Provider switch failed: ${e.message}`);
             }
+        } else if (m.type === 'ccx:sbxEnable') {
+            sbxController.enable(webview, m.enabled === true)
+                .catch((e) => vscode.window.showErrorMessage('Could not change the sbx preference: ' + e.message))
+                .finally(broadcast);
+        } else if (m.type === 'ccx:sbxList') {
+            sbxController.list(webview).then(
+                (rows) => post(webview, { type:'ccx:sbxList', rows }),
+                (e) => post(webview, { type:'ccx:sbxList', error: e.message }),
+            );
+        } else if (m.type === 'ccx:sbxSelect') {
+            if (m.name !== null && typeof m.name !== 'string') return;
+            dlog('sbx select requested', { name: m.name, session: webview.__ccxSessionId || null });
+            sbxController.select(webview, m.name).then(
+                async () => {
+                    // The effective selection, not the requested one: a sandbox with no CLI in it
+                    // answers by falling back to the host, and the restart that follows has to say
+                    // where the chat actually runs now.
+                    const selection = sbxController.selection(webview);
+                    // Sandbox profiles live inside the guest; read them before choosing that
+                    // environment's default provider.
+                    if (selection) {
+                        await refreshSbxProfiles(selection);
+                        if (selection.piAvailable === true) await refreshSbxPiCatalog(selection);
+                    }
+                    saveSbxBinding((webview.__ccxSessionWeak ? null : webview.__ccxSessionId) || null, selection);
+                    const outcome = applyEnvironmentRoute(webview, selection);
+                    // The page needs the new environment's state before it opens a chooser from
+                    // the choice hint, so the state push goes out first.
+                    broadcast();
+                    post(webview, { type:'ccx:sbxApplied', name: selection?.name ?? null, ...outcome });
+                },
+                (e) => post(webview, { type:'ccx:sbxSelectFailed', error: e.message }),
+            );
         } else if (m.type === 'ccx:openResource') {
             openResource(m, webview);
         } else if (m.type === 'ccx:spellcheck') {
@@ -4102,6 +4786,9 @@ function attachWebview(webview) {
             const invoke=m.type==='ccx:invokeCommand';
             if (invoke && (!launch?.effortKey || launch.effortKey!==m.route || !isPi(launch.route?.profile) || launch.webview!==webview))
                 return reply({error:'Pi chat changed.'});
+            // Command invocation needs the translator route that carried the old Pi chat flow;
+            // bridge sessions run Pi directly and do not support it.
+            if (invoke) return reply({error:'Pi slash commands are not supported in bridge sessions.'});
             const key = crypto.randomUUID();
             const timer = setTimeout(()=>done({error:'Pi command discovery timed out.'}),15000);
             function done(result) {
@@ -4147,38 +4834,60 @@ function attachWebview(webview) {
             broadcast();
         } else if (m.type === 'ccx:setDefault') {
             const name = m.name || null;
+            const env = envNameForWebview(webview);
             if (isPi(name)) {
-                if (piAvailable() && validModelId(m.model)) saveDefaultCli({provider:name.slice(3),model:m.model});
+                if (envClis(env, sbxSelectionForWebview(webview)).pi && validModelId(m.model)) saveDefaultCli({provider:name.slice(3),model:m.model}, env);
                 broadcast();
                 return;
             }
-            saveDefaultProfile(name);
-            if (name) warnSettingsOverride(name);
+            saveDefaultProfile(name, env);
+            if (name && env === HOST_ENV) warnSettingsOverride(name);
             // Every tab's picker draws the same default marker, so all of them have to be told.
             broadcast();
         } else if (m.type === 'ccx:setDefaultCli') {
             try {
-                if (m.cli==='pi' && !piAvailable()) throw Error('Pi CLI not found.');
+                const env = envNameForWebview(webview);
+                if (m.cli==='pi' && !envClis(env, sbxSelectionForWebview(webview)).pi) throw Error('Pi CLI not found in this environment.');
                 const change = {cli:m.cli === 'pi' ? 'pi' : 'claude'};
                 if (typeof m.provider === 'string' && m.provider && validModelId(m.model)) {
                     change.provider = m.provider;
                     change.model = m.model;
-                    if (m.setModel) modelPreferences.update('pi:' + m.provider, 'default', m.model);
+                    if (m.setModel) modelPreferences.update('pi:' + m.provider, 'default', m.model, env);
                 }
-                saveDefaultCli(change);
+                saveDefaultCli(change, env);
                 broadcast();
             } catch (e) { vscode.window.showErrorMessage('Could not save CLI defaults: ' + e.message); }
         } else if (m.type === 'ccx:effort') {
             const launch = launchRecords.get(webview.__ccxChannelId);
+            dlog('ccx:effort request', { channel: webview.__ccxChannelId, key: m.effortKey, level: m.level, child: Boolean(launch?.piBridgeChild?.connected), pending: Boolean(launch?.piBridgePending), launchKey: launch?.effortKey, routeProfile: launch?.route?.profile });
             if (launch?.webview !== webview || !launch.effortKey || launch.effortKey !== m.effortKey || !isPi(launch.route?.profile)) return;
             if (!['off','minimal','low','medium','high','xhigh','max'].includes(m.level)) return;
-            const child = ensurePiProxy().child;
-            if (child?.connected) child.send({type:'effort',key:launch.effortKey,seq:m.seq,provider:launch.route.profile.slice(3),model:launch.route.model,level:m.level,
-                hooks:vscode.workspace.isTrusted ? launch.piHooks : undefined});
+            if (launch.piBridgeChild?.connected) {
+                try {
+                    launch.piBridgeChild.send({ type: 'effort', key: launch.effortKey, seq: m.seq, level: m.level });
+                    return;
+                } catch {}
+            }
+            if (launch.piBridgePending) {
+                (launch.pendingEfforts ||= []).push({ type: 'effort', key: launch.effortKey, seq: m.seq, level: m.level });
+                return;
+            }
+            // No bridge process means no live Pi session to confirm anything: answer the tab instead
+            // of leaving the send blocked on a confirmation that can never arrive.
+            post(webview, {type:'ccx:effort',effortKey:launch.effortKey,seq:m.seq,level:null,error:'Pi session is not running.'});
         } else if (m.type === 'ccx:piHealth') {
             refreshPiHealth(m.refresh === true);
         } else if (m.type === 'ccx:openProfile') {
-            openProfileFile(m.name);
+            const env = envNameForWebview(webview);
+            openProfileFile(m.name, env, webview).catch((e) => {
+                dlog('open profile failed', e.message);
+                vscode.window.showErrorMessage('Could not open the profile: ' + e.message);
+            });
+        } else if (m.type === 'ccx:addProvider') {
+            addProviderFlow(webview, m.cli).catch((e) => {
+                dlog('add provider failed', e.message);
+                vscode.window.showErrorMessage('Could not create the provider profile: ' + e.message);
+            });
         } else if (m.type === 'ccx:chatgptLogin') {
             startChatgptLogin();
         } else if (m.type === 'ccx:relay') {

@@ -155,7 +155,18 @@ async function discoverModels({ env = {}, proxyConfig = {}, fetchImpl = fetch } 
                 root.pathname = (openRouter && !/\/v\d+$/.test(pathname) ? `${pathname}/v1` : pathname) + '/models';
                 url = root;
             }
-            const result = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+            let result = await fetchImpl(url, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+            // Anthropic-compatible gateways commonly mount the Messages API under /anthropic
+            // while keeping the model list on the service root. When that prefixed path has no
+            // catalog, retry once at the unprefixed root before reporting the failure.
+            if (result.status === 404 && page === 0 && protocol === 'anthropic' && !isLocalProxy
+                && /\/anthropic\/?$/i.test(endpoint.pathname)) {
+                const fallback = new URL(endpoint);
+                const rootPath = fallback.pathname.replace(/\/anthropic\/?$/i, '').replace(/\/$/, '');
+                fallback.pathname = rootPath + '/models';
+                const retry = await fetchImpl(fallback, { method: 'GET', headers, redirect: 'error', signal: AbortSignal.timeout(TIMEOUT_MS) });
+                if (retry.ok) { url = fallback; result = retry; }
+            }
             if (!result.ok) throw new Error(`Model discovery failed (HTTP ${result.status}).`);
             const body = await result.json();
             const list = protocol === 'anthropic' ? body.data : protocol === 'gemini' ? body.models : body.data;

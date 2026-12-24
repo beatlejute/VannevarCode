@@ -174,6 +174,25 @@ const PATCHES = [
         where: 'replace',
     },
     {
+        // Docker Sandbox turns are already contained by the guest filesystem and network boundary,
+        // so bypass-permissions is meaningful there even when the host-wide setting is off. The
+        // active-view probe is installed by host.js while a tab points at a sandbox.
+        id: 'PATCH-SANDBOX-BYPASS-ALLOW', file: 'extension.js',
+        find: /getAllowDangerouslySkipPermissions\(\)\{return\(([\w$]+)\("allowDangerouslySkipPermissions"\)\|\|!1\)&&!this\.isBypassRefusedForRoot\(\)\}/,
+        replace: (found, flag) =>
+            `getAllowDangerouslySkipPermissions(){return((${flag}("allowDangerouslySkipPermissions")||!1)||(()=>{try{return globalThis.__ccxSandboxBypassAllowed===!0||(typeof globalThis.__ccxSandboxBypassAllowed==="function"&&globalThis.__ccxSandboxBypassAllowed()===!0)}catch(__e){return!1}})())&&!this.isBypassRefusedForRoot()}`,
+        where: 'replace',
+    },
+    {
+        // The mode menu asks this predicate for the bypass option. The runtime webview mirrors the
+        // live sandbox selection on its own config signal and exposes the same capability probe.
+        id: 'PATCH-SANDBOX-BYPASS-VERDICT', file: 'webview/index.js',
+        find: /function ([\w$]+)\(([\w$]+)\)\{return \2!==void 0&&\2\.allowDangerouslySkipPermissions===!0&&\2\.claudeSettings\?\.effective\.permissions\?\.disableBypassPermissionsMode!=="disable"\}/,
+        replace: (_found, fn, config) =>
+            `function ${fn}(${config}){return(${config}!==void 0&&${config}.allowDangerouslySkipPermissions===!0&&${config}.claudeSettings?.effective.permissions?.disableBypassPermissionsMode!=="disable")||!!(globalThis.__ccx&&globalThis.__ccx.sandboxBypassAllowed&&globalThis.__ccx.sandboxBypassAllowed())}`,
+        where: 'replace',
+    },
+    {
         // The registry alone is not enough: the session — messages, busy, lastServedModel, send() — is a
         // different object entirely (class `MX`, while the registry hangs off `t_e`), and nothing reachable
         // from the context object leads to it. Both are in scope right here though, so the signature is
@@ -387,7 +406,7 @@ const PATCHES = [
         file: 'webview/index.js',
         find: /\["model",((?:"[\w-]+",)*)"toggle-thinking",((?:"[\w-]+",)*)"account-usage"\]/,
         replace: (_found, beforeThinking, beforeAccount) =>
-            `["ccx-cli","ccx-provider","model",${beforeThinking}"toggle-thinking","ccx-autocompact","ccx-full-history",` +
+            `["ccx-environment","ccx-cli","ccx-provider","model",${beforeThinking}"toggle-thinking","ccx-autocompact","ccx-full-history",` +
             `${beforeAccount}"ccx-health","account-usage"]/*__ccx*/`,
         where: 'replace',
     },
@@ -1223,6 +1242,15 @@ function apply(dir) {
                 const find = hits > 1 ? everyMatch(p.find) : p.find;
                 src = src.replace(find, (...match) => expand(p, match));
             }
+        }
+        // The stock webview crashes its content boundary when a render component calls
+        // `.findLast` on a value that turned out missing (undefined.findLast). Guarding every
+        // such call with optional chaining keeps the render path alive without changing results
+        // whenever the receiver is present.
+        if (rel === 'webview/index.js') {
+            const before = src;
+            src = src.replace(/(?<!\?)\.findLast\(/g, '?.findLast(');
+            if (src !== before) console.log(`hardened ${rel}: optional findLast`);
         }
         written.push({ rel, file, src, hooks: patches.length });
     }

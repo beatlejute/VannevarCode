@@ -83,28 +83,96 @@ function readBody(req) {
         req.on('error', reject);
     });
 }
-function buildPrompt(request) {
+function buildPrompt(request, options = {}) {
     const images = [];
-    function flatten(content) {
-        if (typeof content === 'string') return content;
-        if (!Array.isArray(content)) return '';
-        return content.map(block => {
-            if (block.type === 'text') return block.text;
-            if (block.type === 'tool_use') return `[tool ${block.id} ${block.name} ${JSON.stringify(block.input)}]`;
-            if (block.type === 'tool_result') return `[tool result ${block.tool_use_id} ${block.is_error ? 'error' : 'ok'}: ${flatten(block.content)}]`;
-            if (block.type !== 'image') return '';
-            const {type, media_type:mimeType, data} = block.source || {};
-            if (type !== 'base64' || !['image/png','image/jpeg','image/gif','image/webp'].includes(mimeType)
-                || typeof data !== 'string' || !data || Buffer.from(data,'base64').toString('base64') !== data)
-                throw new Error('Pi requires an inline PNG, JPEG, GIF or WebP image.');
-            images.push({type:'image', mimeType, data});
-            return `[Image ${images.length}]`;
-        }).filter(Boolean).join('\n');
+    const baseTime = Date.now();
+    let seq = 0;
+    const nextTime = () => baseTime + seq++;
+    const zeroUsage = () => ({input:0, output:0, cacheRead:0, cacheWrite:0, totalTokens:0,
+        cost:{input:0, output:0, cacheRead:0, cacheWrite:0, total:0}});
+    // Old proxy versions serialized tool activity as text and some models copied those markers.
+    // Hide marker syntax in historical assistant text while keeping the visible record intact.
+    const historyText = value => String(value ?? '')
+        .replace(/\[tool(?=[\s\]])/gi, '‹tool')
+        .replace(/<(\/?)(past_tool_(?:call|result))([^>]*)>/gi, '‹$1$2$3›');
+    const image = block => {
+        const {type, media_type:mimeType, data} = block.source || {};
+        if (type !== 'base64' || !['image/png','image/jpeg','image/gif','image/webp'].includes(mimeType)
+            || typeof data !== 'string' || !data || Buffer.from(data,'base64').toString('base64') !== data)
+            throw new Error('Pi requires an inline PNG, JPEG, GIF or WebP image.');
+        return {type:'image', data, mimeType};
+    };
+    const blocks = content => typeof content === 'string' ? [{type:'text', text:content}]
+        : Array.isArray(content) ? content : [];
+    const systemText = system => typeof system === 'string' ? system
+        : Array.isArray(system) ? system.map(b => b.type === 'text' ? b.text : '').filter(Boolean).join('\n') : '';
+    const toolContent = content => {
+        const out = blocks(content).map(b => b.type === 'text' ? {type:'text', text:b.text ?? ''}
+            : b.type === 'image' ? image(b) : null).filter(Boolean);
+        return out.length ? out : [{type:'text', text:''}];
+    };
+    const toolNames = new Map();
+    for (const m of request.messages || []) if (m.role === 'assistant')
+        for (const b of blocks(m.content)) if (b.type === 'tool_use' && typeof b.id === 'string') toolNames.set(b.id, b.name || 'tool');
+    const toolResult = b => ({
+        role:'toolResult', toolCallId:b.tool_use_id, toolName:toolNames.get(b.tool_use_id) || 'tool',
+        content:toolContent(b.content), isError:!!b.is_error, timestamp:nextTime(),
+    });
+    const convert = m => {
+        if (m.role === 'assistant') {
+            const content = [];
+            for (const b of blocks(m.content)) {
+                if (b.type === 'text') content.push({type:'text', text:historyText(b.text)});
+                else if (b.type === 'tool_use')
+                    content.push({type:'toolCall', id:b.id, name:b.name, arguments:b.input && typeof b.input === 'object' ? b.input : {}});
+                else if (b.type === 'thinking' && typeof b.thinking === 'string' && b.thinking)
+                    content.push({type:'thinking', thinking:b.thinking});
+            }
+            return content.length ? [{
+                role:'assistant', content, api:'anthropic-messages', provider:options.provider || 'history',
+                model:options.model || 'history', usage:zeroUsage(),
+                stopReason:content.some(b=>b.type === 'toolCall') ? 'toolUse' : 'stop', timestamp:nextTime(),
+            }] : [];
+        }
+        if (m.role === 'user' || m.role === 'system') {
+            const results = [], rest = [];
+            for (const b of blocks(m.content)) {
+                if (b.type === 'tool_result') results.push(toolResult(b));
+                else if (b.type === 'text') rest.push({type:'text', text:b.text ?? ''});
+                else if (b.type === 'image') rest.push(image(b));
+            }
+            return rest.length ? [...results, {role:'user', content:rest, timestamp:nextTime()}] : results;
+        }
+        return [];
+    };
+    const history = [];
+    if (request.system) {
+        const text = systemText(request.system);
+        if (text) history.push({role:'user', content:[{type:'text', text}], timestamp:nextTime()});
     }
-    const turns = request.messages.map(m => `${m.role === 'assistant' ? 'Assistant' : 'User'}: ${flatten(m.content)}`);
-    if (request.system) turns.unshift(flatten(request.system));
-    turns.push('Respond to the current turn. Respect tool results and do not retry denied actions.');
-    return {prompt:turns.join('\n\n'),images};
+    const messages = request.messages || [];
+    const lastIndex = messages.findLastIndex(m => m.role !== 'system');
+    let currentText = '', sawToolResult = false, trailing = null;
+    for (let i = 0; i < messages.length; i++) {
+        if (i !== lastIndex) { history.push(...convert(messages[i])); continue; }
+        const m = messages[i];
+        if (m.role === 'user') {
+            const parts = [], rest = [];
+            for (const b of blocks(m.content)) {
+                if (b.type === 'tool_result') { trailing = [...(trailing || []), b]; sawToolResult = true; }
+                else if (b.type === 'text') { if (b.text) parts.push(b.text); }
+                else if (b.type === 'image') { const img = image(b); images.push(img); parts.push(`[Image ${images.length}]`); }
+            }
+            if (trailing) for (const b of trailing) history.push(toolResult(b));
+            currentText = parts.join('\n');
+        } else {
+            history.push(...convert(m));
+        }
+    }
+    const guidance = 'Use the provided structured tool-calling interface for any tool call. Never write tool-call markup in your text response. Respect tool results and do not retry denied actions.';
+    const fallback = sawToolResult ? 'Respond to the tool results above.' : 'Respond to the current turn.';
+    const prompt = [currentText || fallback, guidance].filter(Boolean).join('\n\n');
+    return {prompt, images, messages:history};
 }
 function offeredTools(request) {
     const choice = request.tool_choice;
@@ -162,7 +230,7 @@ process.on('message', async msg => {
     }
     if (process.connected) process.send({type:'effort',key,seq,level:entry.level,levels:entry.levels,error:entry.error});
 });
-function runPi({provider, model, prompt, images, tools, thinking, signal, onText, probe, pinned, extensions = [], directory, catalog, command, instructions = []}) {
+function runPi({provider, model, prompt, images, tools, thinking, signal, onText, probe, pinned, extensions = [], directory, catalog, command, instructions = [], messages = []}) {
     const guard = fileURLToPath(new URL('./pi-guard.mjs', import.meta.url));
     const resources=[];
     if ((catalog || command) && directory && require('../pi-mcp.cjs').projectAllowed(process.env.PI_CODING_AGENT_DIR || path.join(os.homedir(),'.pi','agent'),directory)) {
@@ -183,7 +251,7 @@ function runPi({provider, model, prompt, images, tools, thinking, signal, onText
         const pendingCalls = new Map();
         let child;
         try {
-            writeFileSync(file,JSON.stringify(command ? {tools,history:prompt} : tools),{flag:'wx',mode:0o600});
+            writeFileSync(file,JSON.stringify({tools,messages}),{flag:'wx',mode:0o600});
             const cmd=piCommand(args);
             child = spawn(cmd.file,cmd.args,{cwd,detached:process.platform!=='win32',env:{...cmd.env,VANNEVAR_TOOL_FILE:file,VANNEVAR_HOOK_GATE:gate},stdio:['pipe','pipe','pipe'],windowsHide:true});
         } catch (err) { cleanup(); return reject(err); }
@@ -372,9 +440,9 @@ const server = http.createServer(async (req, res) => {
     plog('request', provider, model, 'bytes=' + rawBody.length, 'messages=' + (Array.isArray(request.messages) ? request.messages.length : 0), 'stream=' + (request.stream === true), 'thinking=' + thinking, 'thinkingParam=' + JSON.stringify(request.thinking || null));
     try {
         let input;
-        try { input = buildPrompt(request); } catch (e) { return sendError(res,400,e.message,'invalid_request_error'); }
-        const {prompt,images} = input;
-        const last=request.messages.findLast(m=>m.role!=='system');
+        try { input = buildPrompt(request,{provider,model}); } catch (e) { return sendError(res,400,e.message,'invalid_request_error'); }
+        const {prompt,images,messages} = input;
+        const last=request.messages?.findLast(m=>m.role!=='system');
         const blocks=typeof last?.content==='string' ? [{type:'text',text:last.content}] : last?.content || [];
         const marker=last?.role==='user' && !blocks.some(b=>b.type==='tool_result') && blocks.find(b=>b.type==='text' && b.text?.startsWith('[Pi command] /'));
         let command;
@@ -399,7 +467,7 @@ const server = http.createServer(async (req, res) => {
                 emit(res, 'message_start', {message: {id, type: 'message', role: 'assistant', model, content: [], stop_reason: null, stop_sequence: null, usage: {input_tokens: 0, output_tokens: 0}}});
             }
             let index = 0, opened = false;
-            const {text,calls,usage} = await runPi({provider, model, prompt, images, tools, thinking, pinned, extensions, directory, command, instructions, signal:controller.signal, onText(delta) {
+            const {text,calls,usage} = await runPi({provider, model, prompt, images, tools, thinking, pinned, extensions, directory, command, instructions, messages, signal:controller.signal, onText(delta) {
                 beginStream();
                 if (!opened) emit(res,'content_block_start',{index,content_block:{type:'text',text:''}});
                 opened = true;
@@ -418,7 +486,7 @@ const server = http.createServer(async (req, res) => {
             res.end();
             return;
         }
-        const result = await runPi({provider, model, prompt, images, tools, thinking, pinned, extensions, directory, command, instructions, signal: controller.signal});
+        const result = await runPi({provider, model, prompt, images, tools, thinking, pinned, extensions, directory, command, instructions, messages, signal: controller.signal});
         plog('response', provider, model, 'chars=' + result.text.length);
         return messageObject(res, model, result);
     } catch (error) {

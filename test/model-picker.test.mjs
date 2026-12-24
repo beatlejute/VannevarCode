@@ -136,6 +136,42 @@ test('Pi star configures new chats without switching the current chat', async ()
     assert.ok(!p.posts.some(m => m.type === 'ccx:apply'));
 });
 
+test('choosing another CLI uses its default provider and model when set', () => {
+    const p=page();
+    const make=(active,defaultCli,defaultProfile='claude-profile')=>({type:'ccx:state',active,sessionId:'s1',sessionModel:'glm',piAvailable:true,defaultCli,defaultProfile,profiles:[{name:'claude-profile',model:'sonnet'},{name:'pi:zai',model:'glm'},{name:'pi:other',model:'flash'}]});
+    p.push(make('claude-profile',{cli:'claude',provider:'zai',model:'glm'}));
+    p.posts.length=0;p.cli();
+    let rows=p.all().filter(e=>e.className==='ccx-row');assert.equal(rows.length,2);
+    rows[1].onclick();
+    assert.equal(p.posts.at(-1).type,'ccx:apply');assert.equal(p.posts.at(-1).name,'pi:zai');assert.equal(p.posts.at(-1).model,'glm');
+    assert(!p.all().some(e=>e.textContent==='API provider'),'saved Pi route must not open a provider picker');
+    p.push(make('pi:zai',{cli:'pi',provider:'zai',model:'glm'}));
+    p.posts.length=0;p.cli();
+    rows=p.all().filter(e=>e.className==='ccx-row');rows[0].onclick();
+    assert.equal(p.posts.at(-1).type,'ccx:apply');assert.equal(p.posts.at(-1).name,'claude-profile');
+    assert(!p.all().some(e=>e.textContent==='API provider'),'Claude must use its default provider without another picker');
+    p.push(make('claude-profile',{cli:'claude',provider:'zai'}));
+    p.posts.length=0;p.cli();
+    rows=p.all().filter(e=>e.className==='ccx-row');rows[1].onclick();
+    assert.equal(p.posts.at(-1).type,'ccx:models');assert.equal(p.posts.at(-1).profile,'pi:zai');
+    assert(!p.all().some(e=>e.textContent==='API provider'),'a known default provider opens its model picker');
+    p.push(make('claude-profile',{cli:'claude'},null));
+    p.posts.length=0;p.cli();
+    rows=p.all().filter(e=>e.className==='ccx-row');rows[1].onclick();
+    assert.equal(p.posts.length,0,'no default Pi provider must not apply implicitly');
+    assert(p.all().some(e=>e.textContent==='API provider'),'a missing Pi provider still asks for one');
+    p.push(make('claude-profile',{cli:'claude',provider:'zai',model:'glm'},null));
+    p.posts.length=0;p.cli();
+    rows=p.all().filter(e=>e.className==='ccx-row');rows[0].onclick();
+    assert.equal(p.posts.length,0,'no default Claude provider must not apply implicitly');
+    assert(p.all().some(e=>e.textContent==='API provider'),'a missing Claude provider still asks for one');
+    p.push(make('claude-profile',{cli:'claude',provider:'zai',model:'glm'}));
+    p.posts.length=0;p.cli();
+    rows=p.all().filter(e=>e.className==='ccx-row');rows[0].onclick();
+    assert.equal(p.posts.length,0,'the active CLI keeps its existing provider picker behavior');
+    assert(p.all().some(e=>e.textContent==='API provider'));
+});
+
 test('Pi model menu does not replace the native Claude action', () => {
     const p = page();
     let calls = 0;
@@ -449,6 +485,25 @@ test('Pi recovers missing launch evidence without replaying text or clearing a m
     assert(!p.posts.includes(user));await p.post(user);assert(p.posts.includes(user));
     p.push({type:'from-extension',message:{type:'io_message',channelId:'pi',message:{type:'assistant',message:{model:'wrong'}}}});
     p.push({...launch});await p.post(user);assert.equal(p.posts.filter(m=>m===user).length,1);
+});
+
+test('the first Pi message waits for a pending effort confirmation instead of failing',async()=>{
+    const p=page();
+    p.session.effortLevel={value:'xhigh'};
+    p.post({type:'launch_claude',channelId:'pi'});
+    p.push({type:'ccx:state',active:'pi:zai',sessionId:'s1',sessionModel:'glm',models:{opus:'glm'}});
+    p.session.connection={value:{getAppliedSettings:async()=>({model:'glm'})}};
+    p.push({type:'ccx:route',channelId:'pi',profile:'pi:zai',model:'glm',sessionId:'s1',effortKey:'key'});
+    const req=p.posts.findLast(m=>m.type==='ccx:effort');
+    assert.equal(req.level,'xhigh');
+    const user={type:'io_message',channelId:'pi',message:{type:'user',message:{role:'user',content:'hello'}}};
+    const sending=p.post(user);
+    await new Promise(r=>setImmediate(r));
+    assert.equal(p.posts.includes(user),false);
+    p.push({type:'ccx:effort',effortKey:'key',seq:req.seq,levels:['low','xhigh'],level:'xhigh'});
+    await sending;
+    assert.equal(p.posts.includes(user),true);
+    assert.equal(p.effort().effortLevel.value,'xhigh');
 });
 
 test('Claude-only mode restores the original model label, provider menu and native dialogs',()=>{

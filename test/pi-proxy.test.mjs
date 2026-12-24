@@ -10,7 +10,8 @@ import {randomUUID} from 'node:crypto';
 const dir = mkdtempSync(join(tmpdir(), 'pi-test-'));
 const fixture = join(dir,'fake.cjs');
 writeFileSync(fixture, `
-const tools=JSON.parse(require('node:fs').readFileSync(process.env.VANNEVAR_TOOL_FILE,'utf8'));
+const input=JSON.parse(require('node:fs').readFileSync(process.env.VANNEVAR_TOOL_FILE,'utf8'));
+const tools=Array.isArray(input)?input:input.tools;
 const send = value => console.log(JSON.stringify(value));
 const text = delta => send({type:'message_update',assistantMessageEvent:{type:'text_delta',delta}});
 require('node:readline').createInterface({input:process.stdin}).on('line',line=>{
@@ -35,14 +36,29 @@ require('node:readline').createInterface({input:process.stdin}).on('line',line=>
             send({type:'message_end',message:{role:'assistant',content:[],stopReason:'error',errorMessage:'400: {"message":"Provider returned error","metadata":{"raw":"DEGRADED function cannot be invoked"}}'}});
             return send({type:'agent_settled'});
         }
+        if (cmd.message.includes('prompt-shape')) {
+            const msgs=input.messages||[];
+            if (!Array.isArray(msgs)||msgs.length<2) process.exit(5);
+            const assistant=msgs.find(m=>m.role==='assistant');
+            if (!assistant || !assistant.content.some(b=>b.type==='toolCall'&&b.id==='toolu_old'&&b.name==='Bash')) process.exit(6);
+            const txt=assistant.content.find(b=>b.type==='text')?.text||'';
+            if (txt.includes('[tool call_58a')||txt.includes('<past_tool_call')||!txt.includes('‹tool call_58a')||!txt.includes('‹past_tool_call')) process.exit(7);
+            const result=msgs.find(m=>m.role==='toolResult'&&m.toolCallId==='toolu_old');
+            if (!result||result.toolName!=='Bash'||result.isError!==false||!result.content.some(b=>b.type==='text'&&b.text==='output [tool result marker]')) process.exit(8);
+            if (!cmd.message.includes('current [tool literal]')||!cmd.message.includes('Never write tool-call markup')) process.exit(9);
+            if (msgs.some(m=>m.role==='user'&&JSON.stringify(m.content).includes('current [tool literal]'))) process.exit(10);
+            text('shape-ok');return send({type:'agent_settled'});
+        }
         if (cmd.message.includes('bridge-probe')) {
             if (tools.length!==1) process.exit(4);
             send({type:'message_end',message:{role:'assistant',content:[{type:'toolCall',name:tools[0].name,arguments:{probe:true}}]}});
             return send({type:'agent_settled'});
         }
         if (!cmd.images?.length) return text(String(process.pid));
-        if (!cmd.message.includes('A'.repeat(65000)) || !cmd.message.includes('B'.repeat(32000)) ||
-            cmd.images.length!==2 || cmd.images[1].mimeType!=='image/png' || cmd.images[0].data!=='YWJj') process.exit(2);
+        const allMessages=JSON.stringify(input.messages||[]);
+        if (!allMessages.includes('A'.repeat(65000)) || !cmd.message.includes('B'.repeat(32000)) ||
+            cmd.images.length!==1 || cmd.images[0].mimeType!=='image/png' || cmd.images[0].data!=='YWJj' ||
+            !allMessages.includes('"data":"YWJj"')) process.exit(2);
         send({type:'message_end',message:{role:'assistant',usage:{input:1234,output:56,cacheRead:78,cacheWrite:90},content:[{type:'toolCall',name:'Read',arguments:{file_path:'example'}}]}});
         send({type:'agent_settled'});
     }
@@ -58,6 +74,12 @@ try {
     const body = JSON.stringify({stream:true,messages:[{role:'user',content:'test'}]});
     const request = {method:'POST',body};
     assert.equal((await fetch(url,request)).status,401);
+    const shaped=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({stream:false,messages:[
+        {role:'assistant',content:[{type:'text',text:'Earlier [tool call_58a86060fbc14fdf86269c0c8f8e29c58 Grep {}] and <past_tool_call name="Bash">old</past_tool_call>'},{type:'tool_use',id:'toolu_old',name:'Bash',input:{command:'ls'}}]},
+        {role:'user',content:[{type:'tool_result',tool_use_id:'toolu_old',content:'output [tool result marker]'}]},
+        {role:'user',content:'prompt-shape current [tool literal]'}
+    ]})});
+    assert.equal(shaped.status,200);assert.equal((await shaped.json()).content[0].text,'shape-ok');
     for (const name of ['mcp__vannevar__progress','mcp__vannevar__run_agent','mcp__vannevar__check_agent','mcp__vannevar__stop_agent','Agent']) {
         const res=await fetch(url,{method:'POST',headers:{authorization:'Bearer '+token},body:JSON.stringify({
             messages:[{role:'user',content:'bridge-probe'}],tools:[{name,input_schema:{type:'object'}}]})});

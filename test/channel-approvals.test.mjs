@@ -257,7 +257,7 @@ try {
     assert.doesNotMatch(legacyAgentReply, /Other tab task|Completed task/);
     reloadedHost.__relayCommand({ chatId: '777', messageId: '56' }, '/session');
 
-    const control = controlMessages.findLast((message) => message.type === 'ccx:relayControl');
+    const control = controlMessages?.findLast((message) => message.type === 'ccx:relayControl');
     assert.ok(control, 'the new host posts the request to the selected webview');
     assert.ok(pendingMap.has(control.requestId));
     oldListener({ type: 'ccx:relayControlResult', requestId: control.requestId, text: 'Provider: test-provider' });

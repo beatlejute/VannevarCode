@@ -33,7 +33,7 @@
         window.acquireVsCodeApi = function () { return proxy; };
     }
 
-    var state = { piAvailable:false, profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {}, sessionModel: null };
+    var state = { claudeAvailable:true, piAvailable:false, sbx:null, profiles: [], active: null, defaultProfile: null, sessionId: null, bindings: {}, sessionModel: null };
     var icons = {};
     var fallback = null;
     var registry = null;
@@ -41,6 +41,41 @@
     var pickerProfile = null;
     function isPi(name) { return typeof name === 'string' && name.indexOf('pi:') === 0; }
     function providerName(name) { return isPi(name) ? name.slice(3) : name; }
+    function bothClis() { return state.claudeAvailable && state.piAvailable; }
+    function availableCli(preferred) {
+        if (!state.piAvailable) return state.claudeAvailable ? 'claude' : null;
+        return state.claudeAvailable ? preferred : 'pi';
+    }
+    function sbxEnabled() { return state.sbx?.available === true && state.sbx.enabled === true; }
+    function sandboxBypassAllowed() {
+        return Boolean(sbxEnabled() && state.sbx && state.sbx.selected);
+    }
+    // The stock connection carries its own config signal; a sandbox turn may use bypass
+    // permissions even while the host setting leaves that option off. The forced flag lets the
+    // option disappear again when the tab switches back to the host.
+    function syncSandboxBypassConfig() {
+        try {
+            if (typeof activeSession !== 'function') return;
+            var session = activeSession();
+            if (!session) return;
+            var conn = session.connection?.value || sessionObj?.connection?.value;
+            var signal = conn?.config;
+            if (!signal || typeof signal !== 'object') return;
+            var current = signal.value;
+            if (!current || typeof current !== 'object') return;
+            var forced = current.__ccxSbxBypassForced === true;
+            var base = forced ? false : current.allowDangerouslySkipPermissions === true;
+            var want = base || sandboxBypassAllowed();
+            if ((current.allowDangerouslySkipPermissions === true) === want && (!want || forced || base === want)) return;
+            var next = Object.assign({}, current, { allowDangerouslySkipPermissions: want });
+            if (want && !base) next.__ccxSbxBypassForced = true;
+            else delete next.__ccxSbxBypassForced;
+            try { signal.value = next; } catch (err) {
+                current.allowDangerouslySkipPermissions = want;
+                if (want && !base) current.__ccxSbxBypassForced = true;
+            }
+        } catch (err) {}
+    }
     function profilesFor(cli) { return state.profiles.filter(function (p) { return isPi(p.name) === (cli === 'pi'); }); }
     var modelCatalog = null;
     var modelPickerRender = null;
@@ -59,7 +94,7 @@
     var launchByChannel = {};
     var sessionByChannel = {};
     var activeChannelId = null;
-    var pendingRestart = null;
+    var pendingRestart = null, nativeRestart = false;
     var relayBusySent = null;
     var relayBusyValue = null;
     var relayErrorSent = null;
@@ -146,7 +181,12 @@
             if (isPi(profile) && state.piAvailable===false) throw Error(piMissing);
             if (piEffort && !piEffort.level && !piEffort.pending) requestEffort(piEffort.requested || 'low');
             if (route?.effortPending) throw new Error('Wait for Claude to confirm effort.');
-            if (piEffort?.pending) throw new Error('Wait for Pi to confirm effort.');
+            if (piEffort?.pending) {
+                var effortResult = await waitPiEffort(piEffort, 26000);
+                if (epoch !== launchEpoch || owner !== sessionObj || profile !== state.active || channel !== activeChannelId)
+                    throw new Error('The receiving chat or model changed.');
+                if (!effortResult?.ok) throw new Error(effortResult?.error || 'Pi did not confirm effort.');
+            }
             if (pendingModelPick || changingProfile || pendingRestart) throw new Error('Model or provider switch in progress.');
             // The SDK may still be starting when the first user message is queued.
             if (typeof conn?.getAppliedSettings !== 'function') throw new Error('Cannot verify the active model.');
@@ -321,9 +361,28 @@
         if (effortSignal) effortSignal.value = ++effortRevision;
     }
     var effortRevision = 0;
+    function settlePiEffort(current, ok, error) {
+        if (!current?.waiters?.length) return;
+        var waiters = current.waiters.splice(0);
+        for (var i = 0; i < waiters.length; i++) waiters[i]({ok:ok, level:current.level, error:error});
+    }
+    function waitPiEffort(current, timeoutMs) {
+        if (!current) return Promise.resolve({ok:false,error:'Pi session is not ready.'});
+        if (!current.pending) return Promise.resolve(current.level ? {ok:true,level:current.level} : {ok:false,error:'Pi did not confirm effort.'});
+        return new Promise(function (resolve) {
+            var timer = setTimeout(function () {
+                var index = (current.waiters || []).indexOf(waiter);
+                if (index >= 0) current.waiters.splice(index, 1);
+                resolve({ok:false,error:'Pi effort verification timed out.'});
+            }, timeoutMs);
+            function waiter(result) { clearTimeout(timer); resolve(result); }
+            (current.waiters ||= []).push(waiter);
+        });
+    }
     function requestEffort(level) {
         var current = piEffort;
         if (!current || (current.levels && !current.levels.includes(level))) return;
+        if (current.pending) settlePiEffort(current,false,'Effort changed. Check the selected level and resend.');
         clearTimeout(current.timer);
         current.requested = level;
         current.seq = ++effortSeq;
@@ -333,14 +392,15 @@
             current.pending = false;
             current.level = null;
             refreshEffort();
+            settlePiEffort(current,false,'Pi effort verification timed out.');
             toast('Pi effort verification timed out.');
-        }, 12000);
+        }, 25000);
         send({type:'ccx:effort',effortKey:current.key,seq:current.seq,level:level});
     }
     function syncPiEffort() {
         var key = state.piAvailable!==false && isPi(state.active) && route?.profile === state.active && route.model === state.sessionModel && route.effortKey;
         if (key && key === piEffort?.key) return;
-        if (piEffort) clearTimeout(piEffort.timer);
+        if (piEffort) { clearTimeout(piEffort.timer); settlePiEffort(piEffort,false,'Pi chat changed.'); }
         piEffort = key ? {key:key} : null;
         if (key) loadPiCommands().catch(err=>toast(err.message));
         if (key) requestEffort(sessionObj?.effortLevel?.value || 'low');
@@ -427,7 +487,13 @@
             ? jsx('span', { className: 'ccx-prov-tag', children: providerName(state.active) })
             : undefined;
         try {
-            if (state.piAvailable) {
+            if (sbxEnabled()) {
+                registry.registerAction({
+                    id:'ccx-environment', label:'Environment…', description:'Choose where to run this chat',
+                    trailingComponent:jsx && jsx('span',{className:'ccx-prov-tag',children:state.sbx.selected ?? 'Host'}),
+                },'Model',openEnvironment);
+            } else if (registry.commandActions?.has('ccx-environment')) registry.unregisterAction?.('ccx-environment','Model');
+            if (bothClis()) {
                 registry.registerAction({
                     id:'ccx-cli',label:'Switch CLI…',description:'Choose Claude Code or Pi CLI for this chat',
                     trailingComponent:jsx ? jsx('span',{className:'ccx-prov-tag',children:isPi(state.active)?'Pi':'Claude Code'}) : undefined,
@@ -832,6 +898,19 @@
         tally.className = 'ccx-prov-tally';
         tally.textContent = tallyText(rows);
         title.appendChild(tally);
+        if (providerTab() === 'claude' && state.claudeAvailable !== false) {
+            var addProvider = document.createElement('button');
+            addProvider.type = 'button';
+            addProvider.className = 'ccx-add-provider';
+            addProvider.textContent = '+ Add provider';
+            addProvider.title = 'Create a new provider profile in this environment';
+            addProvider.onclick = function (e) {
+                e.stopPropagation();
+                send({type:'ccx:addProvider', cli:'claude'});
+                closePicker();
+            };
+            title.appendChild(addProvider);
+        }
         box.appendChild(title);
 
         var hint = document.createElement('div');
@@ -841,7 +920,7 @@
         hint.textContent = providerTab() === 'pi' ? 'Pi CLI authentication status' : 'What the last call to each profile found — checked before a delegated run, never from here';
         box.appendChild(hint);
 
-        if (state.piAvailable) box.appendChild(providerTabs());
+        if (bothClis()) box.appendChild(providerTabs());
         var list = document.createElement('div');
         list.className = 'ccx-prov-list';
         paintProviderPanel(list, providerTab(), state.active);
@@ -1097,8 +1176,8 @@
     }
 
     function openPicker(cli, forDefault) {
-        if (!state.piAvailable) cli='claude';
-        else if (cli !== 'pi' && cli !== 'claude') cli = isPi(state.active) ? 'pi' : 'claude';
+        cli = availableCli(cli === 'pi' || cli === 'claude' ? cli : isPi(state.active) ? 'pi' : 'claude');
+        if (!cli) return toast('No CLI available in this environment.');
         var pi = cli === 'pi';
         var preferred = pi ? 'pi:' + (state.defaultCli && state.defaultCli.provider) : state.defaultProfile;
         closePicker();
@@ -1169,9 +1248,115 @@
         window.addEventListener('keydown', onKey, true);
     }
 
+    // The native Sandbox modal labels its header with aria-labelledby. Its content is the
+    // header's next sibling; do not replace the modal, its settings, or their handlers.
+    function decorateSandbox() {
+        const available = state.sbx?.available === true;
+        for (const dialog of document.querySelectorAll('[role="dialog"][aria-labelledby]')) {
+            const heading = document.getElementById(dialog.getAttribute('aria-labelledby'));
+            if (!heading || !dialog.contains(heading) || heading.textContent !== 'Sandbox') continue;
+            const content = heading.parentElement?.nextElementSibling;
+            if (!content) continue;
+            let label = content.querySelector('.ccx-sbx-toggle');
+            if (!label) {
+                label = document.createElement('label');
+                label.className = 'ccx-sbx-toggle';
+                label.textContent = 'Enable sbx environments ';
+                const input = document.createElement('input');
+                input.type = 'checkbox';
+                input.onchange = () => {
+                    const enabled = input.checked;
+                    input.checked = sbxEnabled();
+                    if (state.sbx?.available) send({type:'ccx:sbxEnable',enabled});
+                };
+                label.append(input, document.createElement('span'));
+                content.appendChild(label);
+            }
+            const input = label.querySelector('input');
+            input.disabled = !available;
+            input.checked = sbxEnabled();
+            const note = label.querySelector('span');
+            const reason = available ? '' : ' — ' + (state.sbx?.reason || 'sbx is unavailable. Check that it is installed.');
+            if (note.textContent !== reason) note.textContent = reason;
+        }
+    }
+
+    let environmentList = null;
+    function openEnvironment() {
+        closePicker();
+        if (!sbxEnabled()) return;
+        const page = overlay = document.createElement('div');
+        page.className = 'ccx-overlay';
+        overlayKind = 'environment';
+        const box = document.createElement('div');
+        box.className = 'ccx-box ccx-environment';
+        box.setAttribute('role','dialog');
+        box.setAttribute('aria-label','Environment');
+        const title = document.createElement('div');
+        title.className = 'ccx-title';
+        title.textContent = 'Environment';
+        const status = document.createElement('div');
+        status.className = 'ccx-hint';
+        status.setAttribute('role','status');
+        status.textContent = 'Loading environments…';
+        const list = document.createElement('div');
+        function choice(name,enabled,path,reason) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'ccx-row';
+            button.disabled = !enabled;
+            button.title = path || '';
+            const selected = name === state.sbx.selected;
+            button.setAttribute('aria-pressed',String(selected));
+            // The guest path is a second line of its own, not a hover: it is the fact that says
+            // whether this environment sees the session folder, and hiding it in a tooltip would
+            // leave a same-named clone indistinguishable from a real mount.
+            const mark = document.createElement('span');
+            mark.className = 'ccx-mark';
+            mark.textContent = selected ? '●' : '○';
+            const label = document.createElement('span');
+            label.className = 'ccx-env-name';
+            label.textContent = name ?? 'Host';
+            const detail = document.createElement('span');
+            detail.className = 'ccx-env-path';
+            detail.textContent = enabled ? (path || '') : [path, 'Inaccessible' + (reason ? ': ' + reason : '')].filter(Boolean).join(' · ');
+            button.append(mark, label);
+            if (detail.textContent) button.append(detail);
+            if (enabled) button.onclick = () => {
+                if (overlay !== page || !list.contains(button) || !sbxEnabled()) return;
+                send({type:'ccx:sbxSelect',name});
+                closePicker();
+            };
+            list.appendChild(button);
+        }
+        choice(null,true);
+        environmentList = reply => {
+            list.replaceChildren();
+            choice(null,true);
+            const rows = !reply.error && Array.isArray(reply.rows) ? reply.rows.filter(row => typeof row?.name === 'string' && row.name) : [];
+            rows.sort((a,b) => Number(b.enabled === true) - Number(a.enabled === true));
+            for (const row of rows) choice(row.name,row.enabled === true,row.path,row.reason);
+            status.textContent = reply.error || (rows.length ? '' : 'No sbx environments found.');
+        };
+        page.onclick = e => { if (e.target === page) closePicker(); };
+        const previousFocus = document.activeElement;
+        const onKey = e => { if (e.key === 'Escape') { e.preventDefault(); closePicker(); } };
+        window.addEventListener('keydown',onKey,true);
+        modelPickerCleanup = () => {
+            environmentList = null;
+            window.removeEventListener('keydown',onKey,true);
+            previousFocus?.focus();
+        };
+        box.append(title,status,list);
+        page.appendChild(box);
+        document.body.appendChild(page);
+        list.children[0].focus();
+        send({type:'ccx:sbxList'});
+    }
+
     function openCliPicker() {
         closePicker();
-        if (!state.piAvailable) return;
+        if (!bothClis()) return;
         overlay = document.createElement('div');
         overlay.className = 'ccx-overlay';
         overlayKind = 'cli-default';
@@ -1193,7 +1378,22 @@
         ].forEach(function (item) {
             var row = document.createElement('div');
             row.className = 'ccx-row';
-            row.onclick = function () { openPicker(item.cli); };
+            row.onclick = function () {
+                var targetPi = item.cli === 'pi';
+                if (targetPi === isPi(state.active)) return openPicker(item.cli);
+                if (targetPi) {
+                    var saved = state.defaultCli;
+                    if (saved && saved.provider) {
+                        if (!saved.model) { closePicker(); return openModelPicker(saved.provider); }
+                        closePicker();
+                        return applyProfile('pi:' + saved.provider, saved.model);
+                    }
+                    return openPicker('pi');
+                }
+                if (!state.defaultProfile) return openPicker('claude');
+                closePicker();
+                applyProfile(state.defaultProfile);
+            };
             var mark = document.createElement('span');
             mark.className = 'ccx-mark';
             mark.textContent = (item.cli === 'pi') === isPi(state.active) ? '●' : '○';
@@ -1296,6 +1496,7 @@
             clearTimeout(piEffort.timer);
             piEffort.level = null;
             piEffort.pending = false;
+            settlePiEffort(piEffort,false,'Pi session stopped.');
             refreshEffort();
             return;
         }
@@ -1306,7 +1507,12 @@
             if (Array.isArray(d.levels) && d.levels.includes(d.level)) {
                 piEffort.levels = d.levels;
                 piEffort.level = d.level;
-            } else { piEffort.level = null; toast(d.error || 'Pi did not confirm effort.'); }
+                settlePiEffort(piEffort,true);
+            } else {
+                piEffort.level = null;
+                settlePiEffort(piEffort,false,d.error || 'Pi did not confirm effort.');
+                toast(d.error || 'Pi did not confirm effort.');
+            }
             refreshEffort();
             return;
         }
@@ -1417,6 +1623,10 @@
             return;
         }
 
+        if (d.type === 'ccx:sbxList') {
+            if (environmentList && sbxEnabled()) environmentList(d);
+            return;
+        }
         if (d.type === 'ccx:modelsResult') {
             if (d.requestId !== modelRequestSeq || (d.profile || null) !== pickerProfile) return;
             modelCatalog = {profile:pickerProfile, models:Array.isArray(d.models) ? d.models : [], available:d.available === true, error:d.error,preferences:d.preferences};
@@ -1436,10 +1646,13 @@
         }
         if (d.type === 'ccx:state') {
             var previousSessionId = state.sessionId;
+            var previousEnvironment = state.sbx?.selected;
             state = {
                 profiles: d.profiles || [],
                 active: d.active || null,
                 piAvailable: d.piAvailable!==false,
+                claudeAvailable: d.claudeAvailable!==false,
+                sbx: d.sbx || null,
                 defaultCli: d.defaultCli || { cli: 'claude' },
                 defaultProfile: d.defaultProfile || null,
                 models: d.models || null,
@@ -1460,6 +1673,7 @@
             };
             if (state.sessionId !== previousSessionId) resetToolBlockCaches();
             syncPiEffort();
+            syncSandboxBypassConfig();
             rememberHistoryBeforeCompaction(state.historyBeforeCompaction);
             adoptAttachmentPrompts(d.attachmentPrompts);
             adoptPinned(d.pinnedSessions);
@@ -1481,6 +1695,7 @@
                 cacheInfo = null;
                 cancelAutocompact();
             }
+            syncSandboxBypassConfig();
             syncAction();
             syncChip();
             if (modelPickerRender) modelPickerRender();
@@ -1489,6 +1704,8 @@
             // (a switch to hold the model indicator for), and whether the held indicator has been earned
             // back by an answer from the new backend.
             trackServedProfile(state.active);
+            decorateSandbox();
+            if (overlayKind === 'environment' && (!sbxEnabled() || state.sessionId !== previousSessionId || state.sbx.selected !== previousEnvironment)) closePicker();
             if (overlayKind === 'cli-default') openCliPicker();
             if (overlayKind === 'health') openHealth();
             if (overlayKind === 'channels') openChannels();
@@ -1584,6 +1801,17 @@
         } else if (d.type === 'ccx:applied') {
             if (d.sessionId && !state.sessionId) state.sessionId = d.sessionId;
             restartChannel(d.name);
+        } else if (d.type === 'ccx:sbxApplied') {
+            // The environment's own default route was applied when one existed; a missing choice
+            // opens the matching picker instead of guessing from another environment's settings.
+            if (d.choose === 'cli') { openCliPicker(); return; }
+            if (d.choose === 'provider') { openPicker(d.cli || 'claude'); return; }
+            if (d.choose === 'model') { openModelPicker(d.provider); return; }
+            // The host confirmed the environment; the channel restarts exactly as a provider
+            // switch does — compaction offer included — so the conversation continues in place.
+            restartChannel(d.name || 'host system');
+        } else if (d.type === 'ccx:sbxSelectFailed') {
+            toast(d.error || 'Could not switch the environment.');
         } else if (d.type === 'ccx:spellcheckResult') {
             applySpellcheckResult(d);
         } else if (d.type === 'ccx:cache') {
@@ -3683,7 +3911,7 @@
 
     var PROVIDER_TAB_KEY = 'ccx.providers.tab';
     function providerTab() {
-        if (state.piAvailable===false) return 'claude';
+        if (!bothClis()) return availableCli('claude');
         try { return window.localStorage.getItem(PROVIDER_TAB_KEY) === 'pi' ? 'pi' : 'claude'; } catch (e) { return 'claude'; }
     }
     function rememberProviderTab(tab) {
@@ -3868,16 +4096,14 @@
         };
     }
     function mcpTab(initial) {
-        if (state.piAvailable===false) return 'claude';
-        if (initial) return (state.piServerNames || []).includes(initial) ? 'pi' : 'claude';
-        return isPi(state.active) ? 'pi' : 'claude';
+        return availableCli(initial ? ((state.piServerNames || []).includes(initial) ? 'pi' : 'claude') : (isPi(state.active) ? 'pi' : 'claude'));
     }
     function mcpInitial(initial,tab) {
-        if (!initial || mcpTab(initial) !== tab) return undefined;
+        if (!initial || (tab === 'pi') !== (state.piServerNames || []).includes(initial)) return undefined;
         return tab === 'pi' ? initial.slice(3) : initial;
     }
     function mcpTabs(render,tab,select,label) {
-        if (!state.piAvailable) return null;
+        if (!bothClis()) return null;
         return render('div',{className:'ccx-prov-tabs',role:'tablist','aria-label':label || 'MCP CLI',children:
             ['claude','pi'].map(function (id) {
                 return render('button',{type:'button',className:'ccx-tab',role:'tab','aria-selected':tab===id,
@@ -5604,12 +5830,23 @@
         link.onclick = openHealth;
         head.appendChild(link);
         section.appendChild(head);
-        if (state.piAvailable) section.appendChild(providerTabs());
+        if (bothClis()) section.appendChild(providerTabs());
 
         var list = document.createElement('div');
         list.className = 'ccx-prov-list ccx-side-body';
         section.appendChild(list);
         section.__ccxList = list;
+        var addProvider = document.createElement('button');
+        addProvider.type = 'button';
+        addProvider.className = 'ccx-add-provider';
+        addProvider.textContent = '+ Add provider';
+        addProvider.title = 'Create a new provider profile in this environment';
+        addProvider.onclick = function (e) {
+            e.stopPropagation();
+            send({type:'ccx:addProvider', cli: providerTab()});
+        };
+        section.appendChild(addProvider);
+        section.__ccxAdd = addProvider;
         section.setAttribute('data-ccx-open', collapsedPref() ? '0' : '1');
         return section;
     }
@@ -5623,7 +5860,7 @@
             var kids = stack.parent.children;
             for (var i = 0; i < kids.length; i++)
                 if (String(kids[i].className).indexOf('ccx-side-section') > -1) section = kids[i];
-            if (section && (!state.profiles.length || !!section.querySelector('.ccx-prov-tabs')!==state.piAvailable)) {
+            if (section && (!state.profiles.length || !!section.querySelector('.ccx-prov-tabs')!==bothClis())) {
                 section.remove();
                 section=null;
             }
@@ -5661,6 +5898,7 @@
                     link.setAttribute('data-ccx-down', down ? '1' : '0');
                     link.title = 'Provider status — open the full list';
             }
+            if (section.__ccxAdd) section.__ccxAdd.hidden = !(tab === 'claude' && state.claudeAvailable !== false);
             paintProviderPanel(section.__ccxList || section.querySelector('.ccx-side-body'), tab, state.active);
         } catch (e) {
             /* a sidebar without the section is not a broken sidebar */
@@ -5741,7 +5979,7 @@
         // Observe runtime on a bounded cadence, independently of the one-second display clock.
         if (typeof setInterval === 'function') setInterval(function () { publishRuntimeProgress(true); }, 150);
         // Busy and terminal state can change without a host push or visible DOM mutation.
-        if (typeof setInterval === 'function') setInterval(function () { syncRelayBusy(); syncRelayError(); }, 500);
+        if (typeof setInterval === 'function') setInterval(function () { syncRelayBusy(); syncRelayError(); syncSandboxBypassConfig(); }, 500);
         var timer = null;
         new MutationObserver(function (records) {
             if (!toolBlockIndex) {
@@ -5753,8 +5991,9 @@
             }
             clearTimeout(timer);
             timer = setTimeout(function () {
+                decorateSandbox();
                 decorateModelPicker();
-                    decorateSessionList();
+                decorateSessionList();
                 decorateAgentFrames();
                 decorateSidebar();
                 applyHidden();
@@ -6924,8 +7163,23 @@
             toast('Provider "' + name + '" will apply on the next session launch.');
             return;
         }
-        if (pendingRestart) return;
+        if (pendingRestart || nativeRestart) return;
         armServedModelHold();
+        if (sessionObj && typeof sessionObj.restartClaude === 'function') {
+            nativeRestart = true;
+            toast('Switching to "' + name + '" — restarting session…');
+            try {
+                Promise.resolve(sessionObj.restartClaude()).catch(function (err) {
+                    console.error('ccx: native restart failed', err);
+                    toast('Could not restart the session — start a new conversation.');
+                }).finally(function () { nativeRestart = false; });
+            } catch (err) {
+                nativeRestart = false;
+                console.error('ccx: native restart failed', err);
+                toast('Could not restart the session — start a new conversation.');
+            }
+            return;
+        }
         toast('Switching to "' + name + '" — ' + (resume ? 'restarting session…' : 'starting fresh…'));
         var job = {
             channelId: activeChannelId,
@@ -7002,6 +7256,7 @@
         callTime: callTime,
         mapProgress: mapProgress,
         publishRuntimeProgress: publishRuntimeProgress,
+        sandboxBypassAllowed: sandboxBypassAllowed,
     };
 
     // styles
@@ -7011,6 +7266,12 @@
         '.ccx-overlay{position:fixed;inset:0;z-index:10000;display:flex;align-items:center;justify-content:center;background:rgba(0,0,0,.35)}',
         '.ccx-box{min-width:280px;max-width:80vw;max-height:70vh;overflow:auto;padding:6px;border-radius:6px;font:13px var(--vscode-font-family);color:var(--vscode-foreground);background:var(--vscode-editorWidget-background);border:1px solid var(--vscode-widget-border, var(--vscode-focusBorder));box-shadow:0 4px 16px rgba(0,0,0,.4)}',
         '.ccx-title{padding:6px 10px;opacity:.7;font-size:11px;text-transform:uppercase}',
+        '.ccx-add-provider{float:right;text-transform:none;font:11px var(--vscode-font-family);color:inherit;background:transparent;border:1px solid var(--vscode-widget-border, transparent);border-radius:4px;padding:2px 8px;cursor:pointer}',
+        '.ccx-add-provider:hover{background:var(--vscode-list-hoverBackground)}',
+        '.ccx-add-provider:focus-visible{outline:1px solid var(--vscode-focusBorder)}',
+        '.ccx-side-section .ccx-add-provider{display:block;width:calc(100% - 12px);margin:4px 6px 6px;text-align:left}',
+        // The rule above sets display, which would otherwise beat the browser's [hidden] rule.
+        '.ccx-side-section .ccx-add-provider[hidden]{display:none}',
         '.ccx-model-box{width:760px}.ccx-model-search{box-sizing:border-box;width:100%;padding:8px;margin-bottom:8px;color:var(--vscode-input-foreground);background:var(--vscode-input-background);border:1px solid var(--vscode-input-border,transparent)}',
         '.ccx-model-box button{cursor:pointer;color:var(--vscode-foreground);background:transparent;border:1px solid var(--vscode-widget-border,transparent);border-radius:4px;padding:4px 8px}.ccx-model-box button:focus-visible{outline:1px solid var(--vscode-focusBorder)}',
         '.ccx-model-box .ccx-row{align-items:center}.ccx-model-choice{min-width:110px;max-width:35%;overflow-wrap:anywhere;text-align:left}.ccx-model-details{flex:1;min-width:0;white-space:pre-line;overflow-wrap:anywhere;font-size:11px;opacity:.75}',
@@ -7019,6 +7280,20 @@
         '.ccx-row:hover{background:var(--vscode-list-hoverBackground)}',
         '.ccx-mark{opacity:.7;width:1em}',
         '.ccx-model{margin-left:auto;opacity:.6;font-size:11px}',
+        // Rows here are buttons, and the browser's own button skin (face colour, border, centred
+        // label, intrinsic width) would otherwise sit under the picker styling and make this list
+        // look nothing like the other pickers. Reset it explicitly and let the shared .ccx-row
+        // layout apply; the path is a full-width second line of the same row.
+        '.ccx-environment{width:min(440px,80vw)}',
+        // A two-column grid keeps the mark beside the name whatever the name's length: a flex
+        // row would wrap a long label onto the next line, away from its dot.
+        '.ccx-environment .ccx-row{display:grid;grid-template-columns:1.4em minmax(0,1fr);align-items:center;column-gap:2px;row-gap:1px;padding:6px 10px;border:0;border-radius:4px;background:transparent;color:inherit;font:inherit;text-align:left;cursor:pointer}',
+        '.ccx-environment .ccx-row:hover:not(:disabled){background:var(--vscode-list-hoverBackground)}',
+        '.ccx-environment .ccx-row:disabled{opacity:.55;cursor:default}',
+        '.ccx-environment .ccx-row:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:-1px}',
+        '.ccx-environment .ccx-mark{grid-column:1;grid-row:1}',
+        '.ccx-environment .ccx-env-name{grid-column:2;min-width:0;overflow-wrap:anywhere}',
+        '.ccx-environment .ccx-env-path{grid-column:2;min-width:0;font-size:10px;opacity:.6;font-family:var(--vscode-editor-font-family,monospace);overflow-wrap:anywhere}',
         '.ccx-star{margin-left:8px;opacity:.55;cursor:pointer}',
         '.ccx-star:hover{opacity:1}',
         '.ccx-prov-icon{width:16px;height:16px;flex:0 0 auto;border-radius:3px;object-fit:contain}',

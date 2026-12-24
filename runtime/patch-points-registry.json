@@ -1255,6 +1255,66 @@
           "anchorPattern": "function ([\\w$]+)\\(\\{agent:([\\w$]+),waiting:([\\w$]+),onClick:([\\w$]+)\\}\\)\\{([\\s\\S]{0,900}?),(([\\w$]+)\\(\"span\",\\{className:([\\w$]+)\\.rowMeta,[\\s\\S]{0,200}\\}\\)),?([\\s\\S]{0,80}?)\\]\\}\\)\\}"
         }
       ]
+    },
+    {
+      "id": "PATCH-SANDBOX-BYPASS-ALLOW",
+      "targetFile": "extension.js",
+      "surface": "HOST",
+      "owner": "vannevar",
+      "required": true,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-SANDBOX-BYPASS-ALLOW-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "getAllowDangerouslySkipPermissions(){return(Oe(\"allowDangerouslySkipPermissions\")||!1)&&!this.isBypassRefusedForRoot()}",
+          "moduleScope": null,
+          "preconditions": [
+            "host-wide bypass setting is read"
+          ],
+          "postconditions": [
+            "sandbox chats may offer bypass permissions"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Bypass-permissions mode is available inside a Docker Sandbox.",
+          "anchorPattern": "getAllowDangerouslySkipPermissions\\(\\)\\{return\\(([\\w$]+)\\(\"allowDangerouslySkipPermissions\"\\)\\|\\|!1\\)&&!this\\.isBypassRefusedForRoot\\(\\)\\}"
+        }
+      ]
+    },
+    {
+      "id": "PATCH-SANDBOX-BYPASS-VERDICT",
+      "targetFile": "webview/index.js",
+      "surface": "WEBVIEW",
+      "owner": "vannevar",
+      "required": true,
+      "marker": "__ccx",
+      "restorePolicy": "full-backup",
+      "variants": [
+        {
+          "id": "PATCH-SANDBOX-BYPASS-VERDICT-LEGACY",
+          "state": "legacy",
+          "matcherKind": "legacy-textual",
+          "semanticAnchor": "function bb(e){return e!==void 0&&e.allowDangerouslySkipPermissions===!0&&e.claudeSettings?.effective.permissions?.disableBypassPermissionsMode!==\"disable\"}",
+          "moduleScope": null,
+          "preconditions": [
+            "bypass verdict predicate exists"
+          ],
+          "postconditions": [
+            "mode menu can offer bypass in sandbox"
+          ],
+          "negativeFixtures": [],
+          "knownVersions": [
+            "2.1.347"
+          ],
+          "justification": "Bypass-permissions mode is available inside a Docker Sandbox.",
+          "anchorPattern": "function ([\\w$]+)\\(([\\w$]+)\\)\\{return \\2!==void 0&&\\2\\.allowDangerouslySkipPermissions===!0&&\\2\\.claudeSettings\\?\\.effective\\.permissions\\?\\.disableBypassPermissionsMode!==\"disable\"\\}"
+        }
+      ]
     }
   ]
 }

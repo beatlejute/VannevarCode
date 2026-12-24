@@ -1009,6 +1009,7 @@ function openRun(ctx, background) {
         owner: process.env.CLAUDE_CODE_SESSION_ID || null,
         description: ctx.description || null,
         background: Boolean(background),
+        ...(ctx.environment ? {environment:ctx.environment} : {}),
         cli: ctx.cli || (ctx.profile?.startsWith('pi:')?'pi':'claude'),
         profile: ctx.profile,
         model: ctx.model,
@@ -1308,6 +1309,17 @@ function agentArgsWithAttachments(args, directory) {
     return directory ? [...args, '--add-dir', directory] : args.slice();
 }
 
+const sandboxEnabled = () => process.env.VANNEVAR_SBX_ENABLED === '1';
+const guestParent = () => process.env.VANNEVAR_SBX_PARENT !== undefined;
+const sandbox = () => import('./sbx-delegation.mjs');
+// The advertised surface follows the environment this server was started for: plain host tools
+// when sandbox routing is off, the inventory plus an environment choice when it is on, and only
+// the guest-allowed subset when the parent itself runs in a sandbox.
+async function listedTools() {
+    if (!sandboxEnabled() && !guestParent()) return TOOLS;
+    return (await sandbox()).toolsForSandbox(TOOLS, guestParent());
+}
+
 async function prepare(params) {
     const depth = Number(process.env[DEPTH_VAR] || 0);
     if (!Number.isInteger(depth) || depth<0 || depth >= MAX_DEPTH)
@@ -1315,6 +1327,10 @@ async function prepare(params) {
 
     const prompt = String(params.prompt || '');
     if (!prompt.trim()) throw new Error('prompt is required');
+    if (guestParent() || (params.environment !== undefined && params.environment !== 'host')) {
+        return (await sandbox()).prepareSandbox(params, {depth, prompt, modes:MODES, aliases:MODE_ALIASES, readTools:READ_TOOLS,
+            defaultModel:DEFAULT_MODEL, defaultTimeout:DEFAULT_TIMEOUT_MS, maxTimeout:MAX_TIMEOUT_MS, maxDescription:MAX_RUN_DESCRIPTION});
+    }
     const session = params.session ? String(params.session).trim() : '';
     if (session && !/^[0-9a-fA-F][0-9a-fA-F-]{7,}$/.test(session)) throw new Error(`"${session}" is not a session id`);
     const known = session ? lookupSession(session) : null;
@@ -1420,6 +1436,7 @@ async function prepare(params) {
     const description = typeof params.description === 'string' ? params.description.trim().slice(0, MAX_RUN_DESCRIPTION) : '';
 
     return {
+        ...(sandboxEnabled() ? {environment:'host'} : {}),
         profile,
         prompt,
         cli,independent,effort:params.effort,
@@ -1548,7 +1565,7 @@ async function executeAgent(ctx, task) {
     const run = openRun(ctx, Boolean(task));
     let child;
     try {
-        child = spawn(bin, args, { cwd, env, detached:process.platform!=='win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+        child = spawn(bin, args, { cwd: ctx.spawnCwd || cwd, env, detached:process.platform!=='win32', windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
         child.vannevarGroup=process.platform!=='win32';
     } catch (error) {
         if (staged.directory) fs.rmSync(staged.directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
@@ -1652,10 +1669,16 @@ async function executeAgent(ctx, task) {
         throw new Error(`the "${profile}" agent was killed after ${Math.round(timeout / 1000)}s${stderr ? `: ${stderr.slice(-500)}` : ''}`);
     }
 
+    if (ctx.guest && outcome.code !== 0) {
+        const error = `Sandbox ${ctx.cli} ended without success (exit ${outcome.code}).`;
+        closeRun(run, 'failed', { error });
+        throw Error(error);
+    }
     let payload = null;
     try {
-        payload = JSON.parse(stdout);
+        payload = ctx.guest && ctx.cli === 'pi' ? (stdout.trim() ? {result:stdout.trimEnd()} : null) : JSON.parse(stdout);
     } catch {}
+    if (ctx.guest && typeof payload?.result !== 'string') payload = null;
 
     if (!payload) {
         const detail = (stderr || stdout).trim().slice(-800);
@@ -1670,14 +1693,19 @@ async function executeAgent(ctx, task) {
     // carries no per-model usage at all.
     const reported = usageTotals(payload).perModel.map((r) => r.model).filter(Boolean);
     const servedModel = reported.length === 1 ? reported[0] : null;
-    recordHealth(profile, { ok: !payload.is_error, model: servedModel, via: 'run' });
-    recordBinding(payload.session_id, profile);
-    recordSession(payload.session_id, { cli:ctx.cli, profile, cwd, model, mode, turns: payload.num_turns ?? null });
+    // A guest run reports against the sandbox's own filesystem: its session id names no host
+    // transcript, host profile, or host-known session, so none of those records are written.
+    if (!ctx.guest) {
+        recordHealth(profile, { ok: !payload.is_error, model: servedModel, via: 'run' });
+        recordBinding(payload.session_id, profile);
+        recordSession(payload.session_id, { cli:ctx.cli, profile, cwd, model, mode, turns: payload.num_turns ?? null });
+    }
 
     // The id the CLI reports wins over the one that was asked for: --session-id is a request, and a
     // run that forked or was resumed can legitimately answer with another. Closing the wrong manifest
-    // would leave the frame spinning on a run that already ended.
-    const finalRun = payload.session_id || run;
+    // would leave the frame spinning on a run that already ended. A guest id is not one of those —
+    // it points into the sandbox — so the host-minted id stays the run's name.
+    const finalRun = ctx.guest ? run : (payload.session_id || run);
     if (finalRun !== run) closeRun(run, 'done', { session: finalRun });
     closeRun(finalRun, payload.is_error ? 'failed' : 'done', {
         session: finalRun,
@@ -1703,6 +1731,7 @@ function report(ctx, payload, elapsedMs) {
     return [
         [
             `profile: ${ctx.profile}`,
+            ctx.environment ? `environment: ${ctx.environment}` : null,
             describeModel(payload, ctx.env, ctx.model),
             `mode: ${ctx.mode}`,
             `turns: ${payload.num_turns ?? '?'}`,
@@ -1713,7 +1742,8 @@ function report(ctx, payload, elapsedMs) {
             .join(' · '),
         formatTokens(totals),
         formatCost(ctx.profile, totals, payload),
-        id ? `session: ${id} · continue it with run_agent({ session: "${id}", prompt: … })` : null,
+        // A guest session id cannot be resumed from the host, so it is not offered as one.
+        id && !ctx.guest ? `session: ${id} · continue it with run_agent({ session: "${id}", prompt: … })` : null,
     ]
         .filter(Boolean)
         .join('\n');
@@ -2011,6 +2041,14 @@ const TOOLS = [
 
 async function callTool(name, args, metadata) {
     const params = args || {};
+    // list_environments is answered by the sandbox module even when routing is off, so a refusal
+    // names the real reason instead of "unknown tool".
+    if (name === 'list_environments') return (await sandbox()).listEnvironments(params);
+    if (guestParent()) {
+        const mod = await sandbox();
+        mod.assertGuestTool(name);
+        if (name === 'list_profiles') return mod.guestProfileHelp(params);
+    }
     if (name === 'list_profiles') {
         const names = listProfiles();
         const pi=activePi();
@@ -2097,7 +2135,7 @@ async function handle(message) {
         case 'ping':
             return isRequest && reply(id, {});
         case 'tools/list':
-            return isRequest && reply(id, { tools: TOOLS });
+            return isRequest && reply(id, { tools: await listedTools() });
         case 'tools/call': {
             if (!isRequest) return;
             try {

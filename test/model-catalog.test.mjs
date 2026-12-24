@@ -46,6 +46,23 @@ assert.deepEqual(await discoverModels({ env: { ANTHROPIC_BASE_URL: 'https://api.
     assert.equal(result.available, true);
 }
 
+// Anthropic-compatible gateways that mount /anthropic fall back to the service-root /models.
+{
+    const urls = [];
+    const result = await discoverModels({
+        env: { ANTHROPIC_BASE_URL: 'https://api.deepseek.com/anthropic', ANTHROPIC_AUTH_TOKEN: 'token' },
+        fetchImpl: async (url, options) => {
+            urls.push(String(url));
+            assert.equal(options.headers.authorization, 'Bearer token');
+            if (urls.length === 1) return response({}, false, 404);
+            return response({ data: [{ id: 'deepseek-flash' }, { id: 'deepseek-v4-pro' }] });
+        },
+    });
+    assert.deepEqual(urls, ['https://api.deepseek.com/anthropic/v1/models', 'https://api.deepseek.com/models']);
+    assert.equal(result.available, true);
+    assert.deepEqual(result.models.map(model => model.id), ['deepseek-flash', 'deepseek-v4-pro']);
+}
+
 // Auth tokens retain bearer authentication instead of being reinterpreted as API keys.
 {
     const result = await discoverModels({ env: { ANTHROPIC_BASE_URL: 'https://gateway.example/v1', ANTHROPIC_AUTH_TOKEN: 'token' },
