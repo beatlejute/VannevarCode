@@ -5,7 +5,7 @@ import path from 'node:path';
 import {after, beforeEach, test} from 'node:test';
 import sbx from '../runtime/sbx.cjs';
 
-const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'guest delegate '));
+const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'guest delegate ')));
 const root = path.join(tmp, 'project'), runtime = path.join(tmp, 'runtime');
 fs.mkdirSync(root);
 Object.assign(process.env, {VANNEVAR_RUNTIME_DIR:runtime, VANNEVAR_PROFILES_DIR:path.join(tmp,'profiles'),
