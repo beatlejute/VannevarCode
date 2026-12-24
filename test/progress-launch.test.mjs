@@ -27,7 +27,7 @@ const sockets = [];
 function loadHost() {
     Module._load = function (id, ...args) {
         if (id === 'vscode') return {
-            workspace: { isTrusted:true, getConfiguration: () => ({ get: (key, fallback) => key === 'progress.enabled' ? config.enabled : key === 'progress.nativeSemantic' ? false : fallback }) },
+            workspace: { isTrusted:true, getConfiguration: () => ({ get: (key, fallback) => key === 'progress.enabled' ? config.enabled : key === 'progress.nativeSemantic' ? config.nativeSemantic === true : fallback }) },
             Uri: { file: (file) => ({ fsPath: file }) },
         };
         if (id === 'os') return { ...os, homedir: () => home };
@@ -237,7 +237,10 @@ try {
     const pi=view('pi');const piInput={};manager.pendingChannels.set('pi',{in:piInput});
     pi.webview.receive({type:'ccx:apply',name:'pi:demo',model:'fixture'});
     pi.webview.receive({type:'launch_claude',channelId:'pi'});
-    const piOpts={};const piEnv=host.envFor(ambient,undefined,piOpts,{manager,input:piInput});
+    config.nativeSemantic=true;
+    const piContext={manager,input:piInput};
+    const piOpts={};const piEnv=host.envFor(ambient,undefined,piOpts,piContext);
+    assert.equal(piContext.nativeBridge,undefined,'Pi uses root progress reports without the Claude native classifier');
     const tool=piOpts.mcpServers.vannevar;
     assert.equal(tool.env.VANNEVAR_PROGRESS_CAP,piEnv.VANNEVAR_PROGRESS_CAP);
     assert.ok(piOpts.allowedTools.includes('mcp__vannevar__progress'));

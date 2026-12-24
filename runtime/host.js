@@ -2225,7 +2225,7 @@ function resolveLaunch(context, opts) {
     return null;
 }
 
-function progressEnvironment(baseEnv, opts, context) {
+function progressEnvironment(baseEnv, opts, context, options = {}) {
     const env = stripProgressEnvironment(baseEnv);
     if (!progressAvailable() || !opts) return env;
     const launch = resolveLaunch(context, opts);
@@ -2283,7 +2283,16 @@ function progressEnvironment(baseEnv, opts, context) {
         dlog('progress reporting hooks failed', { sessionId, error: e && e.message });
     }
     try {
-        if (nativeSemanticEnabled()) {
+        const piSession = options?.pi === true || (launch.route && isPi(launch.route.profile));
+        if (piSession) {
+            // Pi's custom MCP tools have no Claude Code toolUseId/PreToolUse attribution, so the
+            // native semantic classifier would reject every progress report as unattributed.
+            nativeBridges.get(sessionId)?.dispose();
+            nativeBridges.delete(sessionId);
+            const broker = getProgressBroker();
+            broker.setNativeClassifier(sessionId, () => ({ accepted: false, reason: 'unattributed_call' }), 'disabled', () => false);
+            broker.setNativeStatus(sessionId, 'disabled');
+        } else if (nativeSemanticEnabled()) {
             const broker = getProgressBroker();
             nativeBridges.get(sessionId)?.dispose();
             const bridge = nativeProgress().createNativeProgressBridge({ broker, ownerSession: sessionId,
@@ -2317,9 +2326,9 @@ function progressEnvironment(baseEnv, opts, context) {
     return env;
 }
 
-function optionalProgressEnvironment(env, opts, context) {
+function optionalProgressEnvironment(env, opts, context, options = {}) {
     try {
-        return progressEnvironment(env, opts, context);
+        return progressEnvironment(env, opts, context, options);
     } catch (e) {
         // Only the kind of failure and where it was raised. The message can quote whatever context the
         // throw came from — a tab's state, a session record — and debug.log is not the place for that.
@@ -2567,7 +2576,7 @@ function envFor(baseEnv, resumeSessionId, opts, context) {
     if (!direct && !('CLAUDE_CODE_DISABLE_ARTIFACT' in env)) {
         env.CLAUDE_CODE_DISABLE_ARTIFACT = '1';
     }
-    const progressEnv = optionalProgressEnvironment(env, opts, context);
+    const progressEnv = optionalProgressEnvironment(env, opts, context, { pi });
     if (launch?.piHooks?.trusted && launch.identity && !launch.identity.conflict && (!pi || (launch.effortKey && validModelId(route.model)))) {
         const server=path.join(DIR,'mcp','agent-server.mjs');
         if (fs.existsSync(server) && !Object.hasOwn(opts.mcpServers || {},'vannevar')) {
