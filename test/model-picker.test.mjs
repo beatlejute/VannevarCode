@@ -487,6 +487,20 @@ test('Pi recovers missing launch evidence without replaying text or clearing a m
     p.push({...launch});await p.post(user);assert.equal(p.posts.filter(m=>m===user).length,1);
 });
 
+test('CLI switch notifies the stock model-pill signal so the label repaints immediately',()=>{
+    class Sig {
+        constructor(value) { this._value = value; this.sets = []; }
+        get value() { return this._value; }
+        set value(v) { this.sets.push(v); this._value = v; }
+    }
+    const p = page();
+    const sig = new Sig('old-model');
+    p.session.lastServedModel = sig;
+    p.push({type:'ccx:state',active:'pi:zai',piAvailable:true,sessionId:'s1',sessionModel:'glm-5.3',models:{opus:'glm-5.3'},profiles:[{name:'pi:zai',model:'glm-5.3'}]});
+    assert.equal(p.pill(),'Pi · zai · glm-5.3');
+    assert.ok(sig.sets.length >= 2,'the stock served-model signal receives a notification on a profile switch');
+});
+
 test('the first Pi message waits for a pending effort confirmation instead of failing',async()=>{
     const p=page();
     p.session.effortLevel={value:'xhigh'};

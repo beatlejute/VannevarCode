@@ -6989,6 +6989,7 @@
         servedModelHold = held;
         held.real = holdServedModelSlot(held);
         forgetServedModel();
+        nudgeStockSignal(held);
     }
 
     // The slot the app reads is turned into a pass-through: writes land in `real`, reads report nothing
@@ -6999,6 +7000,10 @@
         var slot = s && s.lastServedModel;
         if (!slot) return null;
         var real = { value: slot.value };
+        var descriptor = null, proto = Object.getPrototypeOf(slot);
+        while (proto && !(descriptor = Object.getOwnPropertyDescriptor(proto, 'value'))) proto = Object.getPrototypeOf(proto);
+        held.slot = slot;
+        held.descriptor = descriptor;
         try {
             Object.defineProperty(slot, 'value', {
                 configurable: true,
@@ -7013,7 +7018,19 @@
         } catch (err) {
             /* a slot that cannot be redefined is a stale label, not a broken switch */
         }
+        nudgeStockSignal(held);
         return real;
+    }
+
+    // The stock pill recomputes its label from signals; changing our profile state only becomes
+    // visible when one of those signals notifies React. Write through the original signal setter
+    // (our own getter still shadows it) so the indicator repaints immediately on a CLI/profile switch.
+    function nudgeStockSignal(held) {
+        if (!held || !held.slot || !held.descriptor || typeof held.descriptor.set !== 'function') return;
+        try {
+            held.descriptor.set.call(held.slot, '__ccx_profile_switch__');
+            held.descriptor.set.call(held.slot, held.real ? held.real.value : held.slot.value);
+        } catch (err) {}
     }
 
     function releaseServedModelHold() {
@@ -7024,6 +7041,7 @@
             var m = msgs[i];
             if (m && m.type === 'assistant' && typeof m.uuid === 'string' && !held.seen.has(m.uuid)) {
                 servedModelHold = null;
+                nudgeStockSignal(held);
                 return;
             }
         }
