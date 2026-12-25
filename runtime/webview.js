@@ -47,6 +47,46 @@
         return state.claudeAvailable ? preferred : 'pi';
     }
     function sbxEnabled() { return state.sbx?.available === true && state.sbx.enabled === true; }
+    // Third-party Claude profiles route through non-Anthropic endpoints. Claude Code runs its local
+    // Auto-mode classifier for those routes, but its stock availability memo only advertises Auto
+    // for models listed in the native catalog with supportsAutoMode. Present the signal as available
+    // while such a profile is active and restore the stock signal for Anthropic Claude and Pi.
+    function syncAutoModeOverride() {
+        try {
+            if (typeof activeSession !== 'function') return;
+            var session = activeSession() || sessionObj;
+            if (!session) return;
+            var active = state.active;
+            var thirdParty = Boolean(active && active !== 'claude' && !isPi(active));
+            if (thirdParty) {
+                if (session.__ccxAutoModeOverride) return;
+                var original = Object.getOwnPropertyDescriptor(session, 'autoModeAvailability');
+                if (!original) {
+                    var proto = Object.getPrototypeOf(session);
+                    while (proto && !original) {
+                        original = Object.getOwnPropertyDescriptor(proto, 'autoModeAvailability');
+                        proto = Object.getPrototypeOf(proto);
+                    }
+                    if (original) original = null; // inherited: deleting the own override restores it
+                }
+                var signal = { value: 'available', peek: function () { return 'available'; }, subscribe: function () { return function () {}; } };
+                session.__ccxAutoModeOverride = true;
+                session.__ccxAutoModeDescriptor = original;
+                session.__ccxAutoModeSignal = signal;
+                Object.defineProperty(session, 'autoModeAvailability', {
+                    configurable: true, enumerable: original ? original.enumerable : true,
+                    get: function () { return session.__ccxAutoModeSignal; },
+                });
+            } else if (session.__ccxAutoModeOverride) {
+                var desc = session.__ccxAutoModeDescriptor;
+                if (desc) Object.defineProperty(session, 'autoModeAvailability', desc);
+                else delete session.autoModeAvailability;
+                delete session.__ccxAutoModeOverride;
+                delete session.__ccxAutoModeDescriptor;
+                delete session.__ccxAutoModeSignal;
+            }
+        } catch (err) {}
+    }
     function sandboxBypassAllowed() {
         return Boolean(sbxEnabled() && state.sbx && state.sbx.selected);
     }
@@ -1695,6 +1735,7 @@
                 cacheInfo = null;
                 cancelAutocompact();
             }
+            syncAutoModeOverride();
             syncSandboxBypassConfig();
             syncAction();
             syncChip();
@@ -1703,6 +1744,7 @@
             // Every push re-answers both questions: whether the profile the tab is on has moved under it
             // (a switch to hold the model indicator for), and whether the held indicator has been earned
             // back by an answer from the new backend.
+            syncAutoModeOverride();
             trackServedProfile(state.active);
             decorateSandbox();
             if (overlayKind === 'environment' && (!sbxEnabled() || state.sessionId !== previousSessionId || state.sbx.selected !== previousEnvironment)) closePicker();

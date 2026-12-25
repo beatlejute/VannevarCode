@@ -487,6 +487,19 @@ test('Pi recovers missing launch evidence without replaying text or clearing a m
     p.push({...launch});await p.post(user);assert.equal(p.posts.filter(m=>m===user).length,1);
 });
 
+test('third-party Claude profiles expose Auto mode and restore the stock signal for Anthropic and Pi',()=>{
+    const p = page();
+    assert.equal(p.session.autoModeAvailability.value, 'available', 'provider profile starts with Auto available');
+    p.push({type:'ccx:state',active:'claude',sessionId:'s1',models:null,piAvailable:true});
+    assert.equal(p.session.autoModeAvailability, undefined, 'stock Claude signal is restored unchanged');
+    const original = { value: 'unknown' };
+    p.session.autoModeAvailability = original;
+    p.push({type:'ccx:state',active:'opencode',sessionId:'s1',models:{opus:'deepseek-v4.1-flash'},piAvailable:true});
+    assert.equal(p.session.autoModeAvailability.value, 'available', 'third-party Claude profile shows Auto');
+    p.push({type:'ccx:state',active:'pi:zai',sessionId:'s1',models:{opus:'glm-5.3'},sessionModel:'glm-5.3',piAvailable:true});
+    assert.equal(p.session.autoModeAvailability, original, 'Pi keeps its own stock signal');
+});
+
 test('CLI switch notifies the stock model-pill signal so the label repaints immediately',()=>{
     class Sig {
         constructor(value) { this._value = value; this.sets = []; }
