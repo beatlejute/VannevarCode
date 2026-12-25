@@ -101,6 +101,7 @@ const testFiles = [
     'test/channel-send.test.mjs',
     'test/channel-pill.test.mjs',
     'test/auto-repatch.test.mjs',
+    'test/no-auth-login.test.mjs',
     'test/update-watcher.test.mjs',
     'test/state-contract.test.mjs',
     'test/activation.test.mjs',

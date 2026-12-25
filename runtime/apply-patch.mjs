@@ -624,23 +624,30 @@ const PATCHES = [
     // and the memo honours it once the page has opted out.
     {
         // The third login button's own note is the anchor: it is user-facing text rather than a
-        // minified name, so it survives the renames that move every enclosing local. The button is
-        // appended as a sibling in the same children array — no fragment — so the jsx factory and the
-        // CSS-module object come out of the match. Its click persists the choice in localStorage and
-        // reloads, which is what makes the restored flag (see runtime/webview.js) reach the memo before
-        // the app renders; no state plumbing through the login component is needed.
+        // minified name, so it survives the renames that move every enclosing local. The button and
+        // its note are appended as siblings after the stock third-party group — the group's wrapper
+        // component destructures only its first two children (button + note) and renders those, so a
+        // third child put inside that array never reaches the DOM. The click persists the choice in
+        // localStorage and flips the login gate in place through the store the component already
+        // holds; the restored flag (see runtime/webview.js) still covers later page loads.
         id: 'PATCH-NO-AUTH-LOGIN',
         file: 'webview/index.js',
         // 2.1.345 makes the note's children a ternary ("Setup guide" / the instructions), so the
-        // text is matched inside a bounded gap instead of as the whole children value.
-        find: /([\w$]+)\("p",\{className:([\w$]+)\.noteBeneathButton,children:[\s\S]{0,120}?"Instructions on how to use API keys or third-party providers\."\}\)/,
-        replace: (found, jsx, cls) =>
+        // text is matched inside a bounded gap instead of as the whole children value. The store
+        // local comes from the cloudProvider limit read just above the note, and the trailing `]})`
+        // closes the wrapper call that owns the stock button and note. Add our button and note as a
+        // second call of that same wrapper so they receive the stock method-card styling and the
+        // accessibility description wiring instead of floating as a raw button under the group.
+        find: /([\w$]+)\.signInLimits\?\.cloudProvider!==!1[\s\S]{0,8000}?([\w$]+)&&([\w$]+)\(([\w$]+),\{children:\[[\w$]+\([\s\S]{0,2000}?([\w$]+)\("p",\{className:([\w$]+)\.noteBeneathButton,children:[\s\S]{0,120}?"Instructions on how to use API keys or third-party providers\."\}\)\]\}\)/,
+        replace: (found, store, _cond, factory, wrapper, jsx, cls) =>
             found +
-            `,${jsx}("button",{className:${cls}.fullWidthButton,onClick:()=>{` +
+            `, ${factory}(${wrapper},{children:[` +
+            `${jsx}("button",{className:${cls}.fullWidthButton,onClick:()=>{` +
             `try{localStorage.setItem("ccx:skipAnthropicLogin","1")}catch(__e){}` +
-            `globalThis.__ccxNoAuth=!0,location.reload()},children:"Use without Anthropic login"}),` +
+            `globalThis.__ccxNoAuth=!0,${store}&&${store}.forceLogin&&(${store}.forceLogin.value=!0,` +
+            `${store}.closeLogin&&${store}.closeLogin())},children:"Use without Anthropic login"}),` +
             `${jsx}("p",{className:${cls}.noteBeneathButton,` +
-            `children:"Work with your configured API profiles - no Claude.ai or Console account needed."})`,
+            `children:"Work with your configured API profiles - no Claude.ai or Console account needed."})]})`,
         where: 'replace',
     },
     {

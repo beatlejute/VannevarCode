@@ -1114,7 +1114,7 @@
           "id": "PATCH-NO-AUTH-LOGIN-LEGACY",
           "state": "legacy",
           "matcherKind": "legacy-textual",
-          "semanticAnchor": "className:d6.noteBeneathButton,children:\"Instructions on how to use API k",
+          "semanticAnchor": "cloudProvider limit before the note \"Instructions on how to use API keys or third-party providers.\"",
           "moduleScope": null,
           "preconditions": [
             "user chooses to skip login"
@@ -1128,7 +1128,7 @@
             "2.1.312"
           ],
           "justification": "Required for non-Anthropic login support",
-          "anchorPattern": "([\\w$]+)\\(\"p\",\\{className:([\\w$]+)\\.noteBeneathButton,children:[\\s\\S]{0,120}?\"Instructions on how to use API keys or third-party providers\\.\"\\}\\)"
+          "anchorPattern": "([\\w$]+)\\.signInLimits\\?\\.cloudProvider!==!1[\\s\\S]{0,8000}?([\\w$]+)&&([\\w$]+)\\(([\\w$]+),\\{children:\\[[\\w$]+\\([\\s\\S]{0,2000}?([\\w$]+)\\(\"p\",\\{className:([\\w$]+)\\.noteBeneathButton,children:[\\s\\S]{0,120}?\"Instructions on how to use API keys or third-party providers\\.\"\\}\\)\\]\\}\\)"
         }
       ]
     },
