@@ -10,43 +10,49 @@ another on DeepSeek, a third on your ChatGPT subscription.
 
 ## Screenshots
 
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/4.jpg" alt="Command menu — &quot;Switch provider…&quot; entry with the deepseek badge" width="698">
+
+*"Switch provider…" heads the Model section of the command menu; the badge shows the active profile, the model row the real upstream model*
+
 | | |
 |---|---|
-| ![Command menu — "Switch provider…" entry with the deepseek badge](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/4.jpg) | ![Profile picker with provider list](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/3.jpg) |
-| *"Switch provider…" heads the Model section of the command menu; the badge shows the active profile, the model row the real upstream model* | *Each profile from `~/.claude/profiles/` is listed with its actual upstream model* |
+| <img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/3.jpg" alt="Profile picker with provider list" width="301"> | <img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/2.jpg" alt="Provider status — the last call to each profile" width="483"> |
+| *Each profile from `~/.claude/profiles/` is listed with its actual upstream model* | *"Provider status…": what the last real call to each profile found, and how long ago it was made* |
 
-![Switching to gemini — Compact & switch or Switch as is](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/6.jpg)
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/6.jpg" alt="Switching to gemini — Compact & switch or Switch as is" width="612">
 
 *A tab with history asks first: the new provider starts with a cold cache, so a summary is cheaper to send than the whole transcript.*
 
-| | |
-|---|---|
-| ![Session history, each row marked with its provider icon](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/5.jpg) | ![Provider status — the last call to each profile](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/2.jpg) |
-| *The session history: every past session carries the icon of the provider it actually ran on* | *"Provider status…": what the last real call to each profile found, and how long ago it was made* |
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/5.jpg" alt="Session history, each row marked with its provider icon" width="413">
 
-![Running on DeepSeek V4 Pro](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/1.jpg)
+*The session history: every past session carries the icon of the provider it actually ran on*
+
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/1.jpg" alt="Running on DeepSeek V4 Pro" width="863">
 
 *One tab, one provider: an answer from DeepSeek V4 Pro with its 1M context, next to tabs running on other providers.*
 
-![A task delegated to codex — the frame under the subagent call](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/7.jpg)
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/7.jpg" alt="A task delegated to codex — the frame under the subagent call" width="690">
 
 *A task delegated to another provider through the bundled MCP server: the frame under the call names the profile and model, and counts time and tool calls while the subagent is still working.*
 
-| | |
-|---|---|
-| ![Switch model… — the profile's catalog with real model names](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/8.jpg) | ![Switch CLI… — Claude Code or Pi for this chat](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/9.jpg) |
-| *"Switch CLI…": the engine for this chat — Claude Code or Pi. The dot marks the active CLI, the star the default for new chats; each row names its current choice (here the active opencode profile, and the saved Pi provider `zai`)* |
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/8.jpg" alt="Switch model… — the profile's catalog with real model names" width="717">
 
-![Environment… — the host and Docker Sandboxes](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/10.jpg)
-
-*"Environment…": the host and every Docker Sandbox whose mounts hold this project's folder; the guest path on each row is the mount the extension verified, and the filled dot is the tab's current environment.*
+*"Switch model…" opens on the active profile (here opencode): the search field takes a name or an exact ID, each row pairs its real name with its id, `Default` and `Current` mark the profile default and the running model, `Not in catalog` flags a manual entry, and the diamond pins a model while the star makes it the default*
 
 | | |
 |---|---|
-| ![Task progress above the composer when a task is running](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/11.jpg) | ![Channels… — the window-owned Telegram plugin](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/12.jpg) |
-| *Task progress over the composer while a task runs: its reported title, the current activity and model, the stage count with its note, and the bar — shown only while the task is running* | *"Channels…": each plugin the window owns — here Telegram, turned **on** with a green dot while it polls; the gear picks the tab the conversation is addressed to* |
+| <img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/9.jpg" alt="Switch CLI… — Claude Code or Pi for this chat" width="360"> | <img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/10.jpg" alt="Environment… — the host and Docker Sandboxes" width="463"> |
+| *"Switch CLI…": the engine for this chat — Claude Code or Pi. The dot marks the active CLI, the star the default for new chats; each row names its current choice (here the active opencode profile, and the saved Pi provider `zai`)* | *"Environment…": the host and every Docker Sandbox whose mounts hold this project's folder; the guest path on each row is the mount the extension verified, and the filled dot is the tab's current environment.* |
 
-![A tool-permission question mirrored into Telegram — Allow or Deny](https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/13.jpg)
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/11.jpg" alt="Task progress above the composer when a task is running" width="708">
+
+*Task progress over the composer while a task runs: its reported title, the current activity and model, the stage count with its note, and the bar — shown only while the task is running*
+
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/12.jpg" alt="Channels… — the window-owned Telegram plugin" width="557">
+
+*"Channels…": each plugin the window owns — here Telegram, turned **on** with a green dot while it polls; the gear picks the tab the conversation is addressed to*
+
+<img src="https://raw.githubusercontent.com/beatlejute/VannevarCode/main/images/13.jpg" alt="A tool-permission question mirrored into Telegram — Allow or Deny" width="406">
 
 *"Permission: Write": a tool-permission question held by the IDE dialog is mirrored into the channel as a card naming the tool, with Allow / Deny buttons; whichever answer arrives first — the dialog or the channel — wins.*
 
