@@ -54,6 +54,7 @@ const pendingPrompts = [];
 let piChild = null;
 let piNonce = 0;
 let stateRequested = false;
+let piStartError = null;
 let initialized = false;
 let mcpReady = false;
 const pendingControl = [];
@@ -72,6 +73,10 @@ function emit(value) {
 function logError(error) {
     try { fs.appendFileSync(path.join(os.homedir(), '.claude', 'vannevar', 'pi-bridge.log'),
         `${new Date().toISOString()} ${error && error.stack || error}\n`); } catch {}
+}
+function logLine(line) {
+    try { fs.appendFileSync(path.join(os.homedir(), '.claude', 'vannevar', 'pi-bridge.log'),
+        `${new Date().toISOString()} ${line}\n`); } catch {}
 }
 
 // --- transcript in the Claude Code format the editor reads ---------------------------------------
@@ -463,6 +468,7 @@ async function deployExtensions() {
     fs.writeFileSync(mcpPath, mcp);
     return { gate: gatePath, mcp: mcpPath };
 }
+let piExt = null, piAttempt = 0, shuttingDown = false;
 async function startPi() {
     await initializeArrived;
     // Modern Agent SDK builds send MCP servers in the initialize request rather than on argv.
@@ -475,7 +481,12 @@ async function startPi() {
     await startMcpServers(servers);
     mcpReady = true;
     for (const queued of pendingControl.splice(0)) handleControlRequest(queued);
-    const ext = await deployExtensions();
+    piExt = await deployExtensions();
+    launchPi();
+}
+function launchPi() {
+    const ext = piExt;
+    piAttempt += 1;
     const common = ['--mode', 'rpc', '--no-session', '--no-approve', '--extension', ext.gate, '--extension', ext.mcp];
     const modelArgs = [];
     if (CONFIG.provider) modelArgs.push('--provider', CONFIG.provider);
@@ -495,9 +506,27 @@ async function startPi() {
         env = { ...process.env, ...(command.env || {}) };
         cwdForPi = CONFIG.cwd || cwd;
     }
+    if (!CONFIG.piCommand && CONFIG.mode !== 'sandbox') logLine('pi command missing');
     const child = spawn(file, args, { cwd: cwdForPi, env, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
     piChild = child;
-    let stderr = '';
+    logLine(`pi spawned pid=${child.pid} mode=${CONFIG.mode} file=${file} cwd=${cwdForPi}`);
+    let stderr = '', finished = false;
+    const failStart = (text) => {
+        if (finished) return;
+        finished = true;
+        const message = String(text || 'Pi failed to start').slice(0, 1500);
+        logLine(`pi start failed: ${message}`);
+        if (!shuttingDown && process.connected && !busy && piAttempt < 2) {
+            piReady = false;
+            piStartError = null;
+            logLine('pi restarting after early exit');
+            setTimeout(() => { if (!shuttingDown && process.connected && !piReady) { try { launchPi(); } catch (error) { logError(error); piStartError = String(error.message || error); failQueuedEfforts(piStartError); } } }, 250);
+            return;
+        }
+        piStartError = message;
+        failQueuedEfforts(piStartError);
+        failRun(piStartError);
+    };
     child.stderr.on('data', (d) => { stderr = (stderr + d.toString('utf8')).slice(-4000); });
     let buffer = '';
     child.stdout.setEncoding('utf8');
@@ -514,9 +543,12 @@ async function startPi() {
         }
     });
     child.stdin.on('error', (error) => logError(error));
-    child.on('error', (error) => failRun(error.message));
-    child.on('close', (code) => {
-        if (!settled) failRun(stderr || `Pi exited (${code})`);
+    child.on('error', (error) => { logError(error); failStart('Pi process error: ' + error.message); });
+    child.on('close', (code, signal) => {
+        if (!settled) {
+            if (!piReady || code !== 0) logLine(`pi exited code=${code} signal=${signal} stderr=${stderr.slice(-2000)}`);
+            failStart(stderr.trim() || `Pi exited (${code ?? signal ?? 'unknown'})`);
+        }
     });
     piSend({ type: 'get_state', id: 'state-' + (++piNonce) });
     piSend({ type: 'get_available_thinking_levels', id: 'levels-' + piNonce });
@@ -553,6 +585,8 @@ function onPiEvent(event) {
         if (event.success && event.data) {
             piState = event.data;
             piReady = true;
+            piStartError = null;
+            piAttempt = 0;
             // Apply a level chosen while Pi was still starting before sending the queued prompt.
             for (const pending of queuedEfforts.splice(0)) handleEffortRequest(pending);
             flushPrompts();
@@ -979,8 +1013,20 @@ process.stdin.on('data', (chunk) => {
         else if (message.type === 'user') handleUserMessage(message);
     }
 });
+function failQueuedEfforts(text) {
+    if (!process.connected) return;
+    for (const pending of queuedEfforts.splice(0)) {
+        process.send({ type: 'effort', key: pending.key, seq: pending.seq, level: null,
+            levels: availableLevels, error: String(text || 'Pi is unavailable.').slice(0, 300) });
+    }
+}
 function handleEffortRequest(message) {
     if (!message || !process.connected) return;
+    if (piStartError) {
+        process.send({ type: 'effort', key: message.key, seq: message.seq, level: null,
+            levels: availableLevels, error: piStartError.slice(0, 300) });
+        return;
+    }
     if (!piReady || !piChild || piChild.exitCode !== null) {
         queuedEfforts.push(message);
         return;
@@ -1002,8 +1048,9 @@ if (process.connected) {
     });
 }
 process.stdin.on('end', () => {
+    shuttingDown = true;
     try { piChild?.kill(); } catch {}
     for (const server of mcpServers.values()) { try { server.child.kill(); } catch {} }
     process.exit(0);
 });
-startPi().catch((error) => { logError(error); failRun(error.message); });
+startPi().catch((error) => { logError(error); piStartError = String(error && error.message || error); failQueuedEfforts(piStartError); failRun(piStartError); });
