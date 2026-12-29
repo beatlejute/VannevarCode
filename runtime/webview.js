@@ -220,7 +220,11 @@
         try {
             if (isPi(profile) && state.piAvailable===false) throw Error(piMissing);
             if (piEffort && !piEffort.level && !piEffort.pending) requestEffort(piEffort.requested || 'low');
-            if (route?.effortPending) throw new Error('Wait for Claude to confirm effort.');
+            if (route?.effortPending) {
+                await waitClaudeEffort(route, 4000);
+                if (epoch !== launchEpoch || owner !== sessionObj || profile !== state.active || channel !== activeChannelId)
+                    throw new Error('The receiving chat or model changed.');
+            }
             if (piEffort?.pending) {
                 var effortResult = await waitPiEffort(piEffort, 26000);
                 if (epoch !== launchEpoch || owner !== sessionObj || profile !== state.active || channel !== activeChannelId)
@@ -248,9 +252,8 @@
                 if (typeof actual !== 'string' || !actual) throw new Error('Claude did not confirm the applied model.');
                 actual = state.models[actual] || actual;
                 if (normalizedId(actual) !== normalizedId(expected)) throw new Error('Selected ' + expected + ', Claude reports ' + actual + '.');
-                if (route?.thirdParty) {
+                if (route?.thirdParty && !route.effortPending) {
                     const before = route.applied;
-                    if (route.effortPending) throw new Error('Effort change in progress.');
                     acceptClaudeEffort(route,applied);
                     if (before && (before.effort !== applied.effort || before.ultracode !== applied.ultracode))
                         throw new Error('Claude settings changed. Check effort and Ultracode before resending.');
@@ -460,6 +463,30 @@
         refreshEffort();
         return true;
     }
+    function waitClaudeEffort(current, timeoutMs) {
+        if (!current?.effortPending) return Promise.resolve();
+        return new Promise(function (resolve) {
+            var done = false;
+            var timer = setTimeout(function () { finish(); }, timeoutMs);
+            function finish() {
+                if (done) return;
+                done = true;
+                clearTimeout(timer);
+                var list = current.effortWaiters;
+                if (Array.isArray(list)) {
+                    var index = list.indexOf(finish);
+                    if (index >= 0) list.splice(index, 1);
+                }
+                resolve();
+            }
+            (current.effortWaiters ||= []).push(finish);
+        });
+    }
+    function settleClaudeEffort(current) {
+        var list = current?.effortWaiters;
+        if (!Array.isArray(list) || !list.length) return;
+        for (var fn of list.splice(0)) fn();
+    }
     async function verifyClaudeEffort(session, current, change) {
         const model = current.model;
         const seq = current.effortSeq = ++effortSeq;
@@ -486,7 +513,10 @@
             }
         } finally {
             clearTimeout(timer);
-            if (current.effortSeq === seq) current.effortPending = false;
+            if (current.effortSeq === seq) {
+                current.effortPending = false;
+                settleClaudeEffort(current);
+            }
         }
     }
     function claudeControls(session, current) {

@@ -345,6 +345,31 @@ test('third-party Claude uses exact model levels and CLI readback, not the reque
     assert.equal(p.effort(),p.session);
 });
 
+test('a pending Claude effort confirmation does not block sending',async()=>{
+    const timers=[];
+    const p=page((fn,ms)=>{ timers.push({fn,ms}); return timers.length; });
+    p.session.claudeConfig.value.models=[{value:'alpha',supportsEffort:true,supportedEffortLevels:['low','high']}];
+    p.session.effortLevel={value:'low'};
+    p.session.setEffortLevel=async level=>{p.session.effortLevel.value=level;};
+    let resolveSettings,calls=0;
+    p.session.connection={value:{getAppliedSettings:()=>{calls+=1;return calls===1?new Promise(r=>{resolveSettings=r;}):Promise.resolve({model:'alpha',effort:'high',ultracode:false});}}};
+    p.post({type:'launch_claude',channelId:'main'});
+    p.push({type:'ccx:route',channelId:'main',profile:'provider',model:'alpha',thirdParty:true});
+    p.push({type:'ccx:appliedEffort',channelId:'main',profile:'provider',model:'alpha',applied:{model:'alpha',effort:'low',ultracode:false}});
+    p.open();const req=p.posts.findLast(m=>m.type==='ccx:models');
+    p.push({type:'ccx:modelsResult',requestId:req.requestId,profile:'provider',available:true,models:[{id:'alpha',effortLevels:['low','high']}]});
+    const changing=p.effort().setEffortLevel('high');
+    const user={type:'io_message',channelId:'main',message:{type:'user'}};
+    const sending=p.post(user);
+    const wait=timer=>{const i=timers.findIndex(t=>t.ms===timer);assert.ok(i>=0,'missing '+timer+'ms timer');timers.splice(i,1)[0].fn();};
+    await new Promise(r=>setImmediate(r));
+    wait(4000);
+    await sending;
+    assert.equal(p.posts.filter(m=>m===user).length,1,'a pending effort check must not discard the message');
+    resolveSettings({model:'alpha',effort:'high',ultracode:false});
+    await changing;
+});
+
 test('MCP tabs keep CLI operations, detail links and duplicate display names separate',async()=>{
     const p=page();
     p.push({type:'ccx:state',active:'pi:zai',piServerNames:['pi_workflow']});
