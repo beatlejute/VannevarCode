@@ -231,24 +231,30 @@
             // The SDK may still be starting when the first user message is queued.
             if (typeof conn?.getAppliedSettings !== 'function') throw new Error('Cannot verify the active model.');
             var timer;
-            var deadline = new Promise(function (_, reject) {
-                timer = setTimeout(function () { reject(new Error('Model verification timed out.')); }, 15000);
+            var verificationTimeout = {};
+            var deadline = new Promise(function (resolve) {
+                timer = setTimeout(function () { resolve(verificationTimeout); }, 4000);
             });
             var applied = await Promise.race([conn.getAppliedSettings(channel), deadline]);
             if (epoch !== launchEpoch || owner !== sessionObj || profile !== state.active || channel !== activeChannelId || expected !== modelLabel(null,owner))
                 throw new Error('The receiving chat or model changed.');
             var reason = routeError(channel);
             if (reason) throw new Error(reason);
-            var actual = applied?.model;
-            if (typeof actual !== 'string' || !actual) throw new Error('Claude did not confirm the applied model.');
-            actual = state.models[actual] || actual;
-            if (normalizedId(actual) !== normalizedId(expected)) throw new Error('Selected ' + expected + ', Claude reports ' + actual + '.');
-            if (route?.thirdParty) {
-                const before = route.applied;
-                if (route.effortPending) throw new Error('Effort change in progress.');
-                acceptClaudeEffort(route,applied);
-                if (before && (before.effort !== applied.effort || before.ultracode !== applied.ultracode))
-                    throw new Error('Claude settings changed. Check effort and Ultracode before resending.');
+            // A slow SDK acknowledgement must not hold the message back. The turn can queue while the
+            // session is still answering; send now and let the normal model lookup report mismatches
+            // when the backend actually responds.
+            if (applied !== verificationTimeout) {
+                var actual = applied?.model;
+                if (typeof actual !== 'string' || !actual) throw new Error('Claude did not confirm the applied model.');
+                actual = state.models[actual] || actual;
+                if (normalizedId(actual) !== normalizedId(expected)) throw new Error('Selected ' + expected + ', Claude reports ' + actual + '.');
+                if (route?.thirdParty) {
+                    const before = route.applied;
+                    if (route.effortPending) throw new Error('Effort change in progress.');
+                    acceptClaudeEffort(route,applied);
+                    if (before && (before.effort !== applied.effort || before.ultracode !== applied.ultracode))
+                        throw new Error('Claude settings changed. Check effort and Ultracode before resending.');
+                }
             }
             const content=message.message?.message?.content;
             const parts=Array.isArray(content) ? content.filter(b=>b.type==='text').map(b=>b.text) : [content];

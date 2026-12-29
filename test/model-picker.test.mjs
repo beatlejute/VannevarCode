@@ -242,9 +242,9 @@ test('applied settings must match before the message leaves the webview',async()
     assert.equal(p.posts.filter(m=>m===user).length,1);
 });
 
-test('a stalled model check ends the pending turn and late settings cannot send it',async()=>{
+test('a stalled model check does not block sending and a late mismatch cannot unsend it',async()=>{
     let expire, resolve;
-    const p=page((fn,ms)=>{ if(ms===15000) expire=fn; return 1; });
+    const p=page((fn,ms)=>{ if(ms===4000) expire=fn; return 1; });
     const user={type:'io_message',channelId:'main',message:{type:'user'}};
     p.post({type:'launch_claude',channelId:'main'});
     p.push({type:'ccx:route',channelId:'main',profile:'provider',model:'alpha'});
@@ -254,8 +254,10 @@ test('a stalled model check ends the pending turn and late settings cannot send 
     p.session.noteUnsent=msg=>{reason=msg;p.session.busy.value=false;};
     const pending=p.post(user);
     assert.equal(typeof expire,'function');expire();await pending;
-    assert.equal(p.session.busy.value,false);assert.match(reason,/timed out/);
-    resolve({model:'alpha'});await Promise.resolve();assert(!p.posts.includes(user));
+    assert.equal(reason,undefined,'a verification timeout must not mark the message unsent');
+    assert.equal(p.posts.filter(m=>m===user).length,1,'the message is sent after the verification deadline');
+    resolve({model:'wrong'});await Promise.resolve();
+    assert.equal(p.posts.filter(m=>m===user).length,1,'late settings cannot resend or unsend it');
 });
 
 test('Beam survives draft ID replacement during setModel and a delayed launch default',async()=>{
